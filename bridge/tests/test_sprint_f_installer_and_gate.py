@@ -214,3 +214,19 @@ def test_r17_36_unpack_and_start_installer_help(tmp_path):
             cwd=public, check=True, capture_output=True, text=True, timeout=15,
         )
         assert option in result.stdout
+
+
+def test_lock_private_dir_acl_preserves_file_readability(tmp_path):
+    """Regression: icacls (OI)(CI)(F) with /T on files stripped ACEs leaving TLS certs unreadable."""
+    tls_dir = tmp_path / '.private' / 'tls'
+    tls_dir.mkdir(parents=True)
+    cert = tls_dir / 'host.example.ts.net.crt'
+    key = tls_dir / 'host.example.ts.net.key'
+    cert.write_text('CERT_CONTENT_OK\n', encoding='utf-8')
+    key.write_text('KEY_CONTENT_OK\n', encoding='utf-8')
+
+    res = setup_cli.lock_private_dir_acl(tmp_path)
+    assert res.get('present') is True
+    assert res.get('restricted') is True, res
+    assert cert.read_text(encoding='utf-8') == 'CERT_CONTENT_OK\n'
+    assert key.read_text(encoding='utf-8') == 'KEY_CONTENT_OK\n'

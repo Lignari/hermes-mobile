@@ -927,6 +927,9 @@ def lock_private_dir_acl(project_root: Path) -> dict:
     if not user_sid:
         return {'present': True, 'restricted': False, 'error': 'USER_SID_UNAVAILABLE'}
     icacls = _system32_exe('icacls.exe')
+    # Apply (OI)(CI)(F) strictly to the .private directory itself (NOT /T), because
+    # Windows rejects (OI)(CI) inheritance flags on regular files and with /T /C would
+    # strip inherited ACEs without granting new ones, leaving .crt/.key unreadable!
     proc = subprocess.run(
         [
             icacls,
@@ -936,8 +939,6 @@ def lock_private_dir_acl(project_root: Path) -> dict:
             f'*{user_sid}:(OI)(CI)(F)',
             '*S-1-5-18:(OI)(CI)(F)',
             '*S-1-5-32-544:(OI)(CI)(F)',
-            '/T',
-            '/C',
             '/L',
         ],
         capture_output=True,
@@ -949,12 +950,28 @@ def lock_private_dir_acl(project_root: Path) -> dict:
         for sid in list(checked['broad_principals']):
             if sid.startswith('S-1-'):
                 subprocess.run(
-                    [icacls, str(priv), '/remove:g', f'*{sid}', '/T', '/C', '/L'],
+                    [icacls, str(priv), '/remove:g', f'*{sid}', '/L'],
                     capture_output=True,
                     timeout=20,
                     check=False,
                 )
         checked = _check_private_dir_acl(project_root)
+    # Reset explicit ACLs on existing descendants so subdirectories and files cleanly
+    # inherit the locked .private ACL (owner + SYSTEM + Administrators, zero broad users).
+    if checked.get('restricted'):
+        try:
+            children = list(priv.iterdir())
+        except OSError:
+            children = []
+        for child in children:
+            if _is_reparse_or_link(child):
+                continue
+            subprocess.run(
+                [icacls, str(child), '/reset', '/T', '/C', '/L'],
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
     if proc.returncode != 0 and not checked.get('restricted'):
         checked['restricted'] = False
         checked['error'] = f'ICACLS_EXIT_{proc.returncode}'
@@ -1869,7 +1886,7 @@ def run_pair(*, project_root: Path = PROJECT_ROOT) -> dict:
     port = int(cfg.get('port') or 8443)
     pin = cfg_info.get('tls_spki_pin') or ''
     if not pin or not pin.startswith('sha256/'):
-        raise RuntimeError('Brak prawidłowego pinu TLS SPKI dla skonfigurowanego certyfikatu.')
+        raise RuntimeError(_tr('pair.no_tls_pin'))
     data_dir_path = validate_safe_directory(str(cfg.get('data_dir') or (root / '.private' / 'bridge')), must_exist=False)
     expected_data_dir = validate_safe_directory(root / '.private' / 'bridge', must_exist=False)
     if os.path.normcase(str(data_dir_path)) != os.path.normcase(str(expected_data_dir)):
