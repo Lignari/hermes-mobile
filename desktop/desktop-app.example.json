@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "profile": "default",
+  "backend_mode": "stock",
+  "project_root": "<REPO_ROOT>",
+  "python_executable": "<REPO_ROOT>/bridge/.venv/Scripts/python.exe",
+  "server_script": "<REPO_ROOT>/tools/desktop_port_server.py",
+  "expected_profile_id": "<HERMES_HOME>",
+  "hostname": "hermes-pc.example.ts.net",
+  "bind": "100.64.0.10",
+  "port": 8443,
+  "data_dir": "<REPO_ROOT>/.private/bridge",
+  "tls_cert": "<REPO_ROOT>/.private/tls/hermes-pc.example.ts.net.crt",
+  "tls_key": "<REPO_ROOT>/.private/tls/hermes-pc.example.ts.net.key",
+  "voice_enabled": true,
+  "voice_studio_dir": "",
+  "allow_cloud_voice": false,
+  "reply_media_allow_workspace": true,
+  "reply_media_workspace_max_age_seconds": 3600,
+  "allow_mutations": true,
+  "allow_images": true,
+  "allow_local_exports": false
+}

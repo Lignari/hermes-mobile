@@ -1,0 +1,66 @@
+{
+  "synthetic_authority_fixture_not_production": true,
+  "producer": "create_app ASGI HTTP responses; project_native; mobile_metadata",
+  "responses": [
+    {
+      "submission_id": "contract-submission",
+      "session_id": "contract-session",
+      "admission_id": "contract-admission",
+      "status": "accepted",
+      "native_status": "queued",
+      "outcome": null,
+      "execution_generation": 7,
+      "authority_epoch": 9,
+      "source": "canonical_prompt_receipt",
+      "owner_binding": [
+        "default",
+        "contract-instance",
+        "contract-profile",
+        9
+      ]
+    },
+    {
+      "submission_id": "contract-submission",
+      "session_id": "contract-session",
+      "admission_id": "contract-admission",
+      "status": "running",
+      "native_status": "started",
+      "outcome": null,
+      "execution_generation": 7,
+      "authority_epoch": 9,
+      "source": "canonical_prompt_receipt",
+      "owner_binding": [
+        "default",
+        "contract-instance",
+        "contract-profile",
+        9
+      ],
+      "reply": null
+    },
+    {
+      "submission_id": "contract-submission",
+      "session_id": "contract-session",
+      "admission_id": "contract-admission",
+      "status": "completed",
+      "native_status": "terminal",
+      "outcome": "completed",
+      "execution_generation": 7,
+      "authority_epoch": 9,
+      "source": "canonical_prompt_receipt",
+      "owner_binding": [
+        "default",
+        "contract-instance",
+        "contract-profile",
+        9
+      ],
+      "reply": {
+        "submission_id": "contract-submission",
+        "session_id": "contract-session",
+        "admission_id": "contract-admission",
+        "final": true,
+        "text": "CONTRACT_FIXTURE_FINAL_NOT_PRODUCTION",
+        "source": "canonical_prompt_receipt"
+      }
+    }
+  ]
+}

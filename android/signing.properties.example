@@ -1,0 +1,14 @@
+# Copy this file to android/signing.properties (gitignored) or set equivalent environment variables.
+# NEVER commit real keystores, passwords, or private signing fingerprints!
+
+# Optional custom Android applicationId (default: org.hermesmobile.app)
+# HERMES_APP_ID=com.example.hermesmobile
+
+# Release signing keystore configuration
+HERMES_RELEASE_STORE_FILE=/path/to/release.keystore
+HERMES_RELEASE_STORE_PASSWORD=change-me
+HERMES_RELEASE_KEY_ALIAS=hermes-release
+HERMES_RELEASE_KEY_PASSWORD=change-me
+
+# Optional local Robolectric Maven cache directory
+# HERMES_ROBOLECTRIC_CACHE=/path/to/robolectric-cache

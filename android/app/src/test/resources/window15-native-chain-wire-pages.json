@@ -1,0 +1,801 @@
+{
+  "session_id": "literal:ś chain ",
+  "owner": {
+    "instance_id": "owner",
+    "profile_id": "fixture",
+    "authority_epoch": 1
+  },
+  "responses": {
+    "head": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "literal:ś chain ",
+      "owner": {
+        "instance_id": "owner",
+        "profile_id": "fixture",
+        "authority_epoch": 1
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": 38,
+          "role": "assistant",
+          "text": "literal:ś chain :37",
+          "timestamp": 1699999963
+        },
+        {
+          "row_id": 39,
+          "role": "user",
+          "text": "literal:ś chain :38",
+          "timestamp": 1699999962
+        },
+        {
+          "row_id": 40,
+          "role": "assistant",
+          "text": "literal:ś chain :39",
+          "timestamp": 1699999961
+        },
+        {
+          "row_id": 41,
+          "role": "user",
+          "text": "literal:ś chain :40",
+          "timestamp": 1699999960
+        },
+        {
+          "row_id": 42,
+          "role": "assistant",
+          "text": "literal:ś chain :41",
+          "timestamp": 1699999959
+        },
+        {
+          "row_id": 43,
+          "role": "user",
+          "text": "literal:ś chain :42",
+          "timestamp": 1699999958
+        },
+        {
+          "row_id": 44,
+          "role": "assistant",
+          "text": "literal:ś chain :43",
+          "timestamp": 1699999957
+        },
+        {
+          "row_id": 45,
+          "role": "user",
+          "text": "literal:ś chain :44",
+          "timestamp": 1699999956
+        },
+        {
+          "row_id": 46,
+          "role": "assistant",
+          "text": "literal:ś chain :45",
+          "timestamp": 1699999955
+        },
+        {
+          "row_id": 47,
+          "role": "user",
+          "text": "literal:ś chain :46",
+          "timestamp": 1699999954
+        },
+        {
+          "row_id": 48,
+          "role": "assistant",
+          "text": "literal:ś chain :47",
+          "timestamp": 1699999953
+        },
+        {
+          "row_id": 49,
+          "role": "user",
+          "text": "literal:ś chain :48",
+          "timestamp": 1699999952
+        },
+        {
+          "row_id": 50,
+          "role": "assistant",
+          "text": "literal:ś chain :49",
+          "timestamp": 1699999951
+        },
+        {
+          "row_id": 51,
+          "role": "user",
+          "text": "literal:ś chain :50",
+          "timestamp": 1699999950
+        },
+        {
+          "row_id": 52,
+          "role": "assistant",
+          "text": "literal:ś chain :51",
+          "timestamp": 1699999949
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 15,
+        "source_returned": 15,
+        "has_older": true,
+        "older_cursor": "eyJiZWZvcmUiOjM4LCJnZW5lcmF0aW9uIjoiYjU3M2M4NzJkZDMzN2NkNzQ0YjU2ZDE0YTE1NzhlZjcwZDdjNGZiZTNiM2Y2YzI3MmY1ZTg4NGE0Y2MxOGQ2NCIsImxpbmVhZ2UiOlsibGl0ZXJhbDpcdTAxNWIgY2hhaW4gIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiODlkYzEzZjA0OGMwODk4ZmRmZDU5ZDg5NTYwNzNlOGJkZjJhMmQ2NzU5NDFjOWU2OTdiZDNlZGExMzk5YTg0YyIsInNlc3Npb24iOiJsaXRlcmFsOlx1MDE1YiBjaGFpbiAiLCJ1cHBlciI6NTIsInYiOjF9z9r6xE63we7gWJ8XKvPMlO2uA_T2-9gFpIYKXf4Rfhg="
+      },
+      "window": {
+        "upper_bound": "62409f6f69945ebb53acb25ee5b736d0abb1e631984999fca68a4f27905b829d",
+        "history_generation": "b573c872dd337cd744b56d14a1578ef70d7c4fbe3b3f6c272f5e884a4cc18d64",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": false,
+        "is_empty": null
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      },
+      "profile": "default"
+    },
+    "older": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "literal:ś chain ",
+      "owner": {
+        "instance_id": "owner",
+        "profile_id": "fixture",
+        "authority_epoch": 1
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": 23,
+          "role": "user",
+          "text": "literal:ś chain :22",
+          "timestamp": 1699999978
+        },
+        {
+          "row_id": 24,
+          "role": "assistant",
+          "text": "literal:ś chain :23",
+          "timestamp": 1699999977
+        },
+        {
+          "row_id": 25,
+          "role": "user",
+          "text": "literal:ś chain :24",
+          "timestamp": 1699999976
+        },
+        {
+          "row_id": 26,
+          "role": "assistant",
+          "text": "literal:ś chain :25",
+          "timestamp": 1699999975
+        },
+        {
+          "row_id": 27,
+          "role": "user",
+          "text": "literal:ś chain :26",
+          "timestamp": 1699999974
+        },
+        {
+          "row_id": 28,
+          "role": "assistant",
+          "text": "literal:ś chain :27",
+          "timestamp": 1699999973
+        },
+        {
+          "row_id": 29,
+          "role": "user",
+          "text": "literal:ś chain :28",
+          "timestamp": 1699999972
+        },
+        {
+          "row_id": 30,
+          "role": "assistant",
+          "text": "literal:ś chain :29",
+          "timestamp": 1699999971
+        },
+        {
+          "row_id": 31,
+          "role": "user",
+          "text": "literal:ś chain :30",
+          "timestamp": 1699999970
+        },
+        {
+          "row_id": 32,
+          "role": "assistant",
+          "text": "literal:ś chain :31",
+          "timestamp": 1699999969
+        },
+        {
+          "row_id": 33,
+          "role": "user",
+          "text": "literal:ś chain :32",
+          "timestamp": 1699999968
+        },
+        {
+          "row_id": 34,
+          "role": "assistant",
+          "text": "literal:ś chain :33",
+          "timestamp": 1699999967
+        },
+        {
+          "row_id": 35,
+          "role": "user",
+          "text": "literal:ś chain :34",
+          "timestamp": 1699999966
+        },
+        {
+          "row_id": 36,
+          "role": "assistant",
+          "text": "literal:ś chain :35",
+          "timestamp": 1699999965
+        },
+        {
+          "row_id": 37,
+          "role": "user",
+          "text": "literal:ś chain :36",
+          "timestamp": 1699999964
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 15,
+        "source_returned": 15,
+        "has_older": true,
+        "older_cursor": "eyJiZWZvcmUiOjIzLCJnZW5lcmF0aW9uIjoiYjU3M2M4NzJkZDMzN2NkNzQ0YjU2ZDE0YTE1NzhlZjcwZDdjNGZiZTNiM2Y2YzI3MmY1ZTg4NGE0Y2MxOGQ2NCIsImxpbmVhZ2UiOlsibGl0ZXJhbDpcdTAxNWIgY2hhaW4gIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiODlkYzEzZjA0OGMwODk4ZmRmZDU5ZDg5NTYwNzNlOGJkZjJhMmQ2NzU5NDFjOWU2OTdiZDNlZGExMzk5YTg0YyIsInNlc3Npb24iOiJsaXRlcmFsOlx1MDE1YiBjaGFpbiAiLCJ1cHBlciI6NTIsInYiOjF91ZxfQg8fiEhvj0rvNICdDH2CVwPPKzfvyr44m5m74uc="
+      },
+      "window": {
+        "upper_bound": "62409f6f69945ebb53acb25ee5b736d0abb1e631984999fca68a4f27905b829d",
+        "history_generation": "b573c872dd337cd744b56d14a1578ef70d7c4fbe3b3f6c272f5e884a4cc18d64",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": false,
+        "is_empty": null
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      },
+      "profile": "default"
+    },
+    "refresh_after_append": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "literal:ś chain ",
+      "owner": {
+        "instance_id": "owner",
+        "profile_id": "fixture",
+        "authority_epoch": 1
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": 40,
+          "role": "assistant",
+          "text": "literal:ś chain :39",
+          "timestamp": 1699999961
+        },
+        {
+          "row_id": 41,
+          "role": "user",
+          "text": "literal:ś chain :40",
+          "timestamp": 1699999960
+        },
+        {
+          "row_id": 42,
+          "role": "assistant",
+          "text": "literal:ś chain :41",
+          "timestamp": 1699999959
+        },
+        {
+          "row_id": 43,
+          "role": "user",
+          "text": "literal:ś chain :42",
+          "timestamp": 1699999958
+        },
+        {
+          "row_id": 44,
+          "role": "assistant",
+          "text": "literal:ś chain :43",
+          "timestamp": 1699999957
+        },
+        {
+          "row_id": 45,
+          "role": "user",
+          "text": "literal:ś chain :44",
+          "timestamp": 1699999956
+        },
+        {
+          "row_id": 46,
+          "role": "assistant",
+          "text": "literal:ś chain :45",
+          "timestamp": 1699999955
+        },
+        {
+          "row_id": 47,
+          "role": "user",
+          "text": "literal:ś chain :46",
+          "timestamp": 1699999954
+        },
+        {
+          "row_id": 48,
+          "role": "assistant",
+          "text": "literal:ś chain :47",
+          "timestamp": 1699999953
+        },
+        {
+          "row_id": 49,
+          "role": "user",
+          "text": "literal:ś chain :48",
+          "timestamp": 1699999952
+        },
+        {
+          "row_id": 50,
+          "role": "assistant",
+          "text": "literal:ś chain :49",
+          "timestamp": 1699999951
+        },
+        {
+          "row_id": 51,
+          "role": "user",
+          "text": "literal:ś chain :50",
+          "timestamp": 1699999950
+        },
+        {
+          "row_id": 52,
+          "role": "assistant",
+          "text": "literal:ś chain :51",
+          "timestamp": 1699999949
+        },
+        {
+          "row_id": 53,
+          "role": "user",
+          "text": "synthetic incoming human",
+          "timestamp": 1793952205.6276708
+        },
+        {
+          "row_id": 54,
+          "role": "assistant",
+          "text": "synthetic completed assistant",
+          "timestamp": 1793952205.6357555
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 15,
+        "source_returned": 15,
+        "has_older": true,
+        "older_cursor": "eyJiZWZvcmUiOjQwLCJnZW5lcmF0aW9uIjoiY2ExNmM5Y2Q4ZTEwZmM0MjIxNDBkM2RhMDA2YmE0OTYzOWNjOWRjMTYzODQ4MTE2ZjYwZjQyZDMzZjUxZmU2YSIsImxpbmVhZ2UiOlsibGl0ZXJhbDpcdTAxNWIgY2hhaW4gIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiODlkYzEzZjA0OGMwODk4ZmRmZDU5ZDg5NTYwNzNlOGJkZjJhMmQ2NzU5NDFjOWU2OTdiZDNlZGExMzk5YTg0YyIsInNlc3Npb24iOiJsaXRlcmFsOlx1MDE1YiBjaGFpbiAiLCJ1cHBlciI6NTQsInYiOjF9-nbJl4_GaJK-fbKw0SyCQBPVbG1ZRaWuJq5VmHsuuPc="
+      },
+      "window": {
+        "upper_bound": "e5417a0f92516b36caeb37760d6536c1b3115154e2062c0639812fdef5d5be50",
+        "history_generation": "ca16c9cd8e10fc422140d3da006ba49639cc9dc163848116f60f42d33f51fe6a",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": false,
+        "is_empty": null
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      },
+      "profile": "default"
+    },
+    "frozen_older_after_append": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "literal:ś chain ",
+      "owner": {
+        "instance_id": "owner",
+        "profile_id": "fixture",
+        "authority_epoch": 1
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": 23,
+          "role": "user",
+          "text": "literal:ś chain :22",
+          "timestamp": 1699999978
+        },
+        {
+          "row_id": 24,
+          "role": "assistant",
+          "text": "literal:ś chain :23",
+          "timestamp": 1699999977
+        },
+        {
+          "row_id": 25,
+          "role": "user",
+          "text": "literal:ś chain :24",
+          "timestamp": 1699999976
+        },
+        {
+          "row_id": 26,
+          "role": "assistant",
+          "text": "literal:ś chain :25",
+          "timestamp": 1699999975
+        },
+        {
+          "row_id": 27,
+          "role": "user",
+          "text": "literal:ś chain :26",
+          "timestamp": 1699999974
+        },
+        {
+          "row_id": 28,
+          "role": "assistant",
+          "text": "literal:ś chain :27",
+          "timestamp": 1699999973
+        },
+        {
+          "row_id": 29,
+          "role": "user",
+          "text": "literal:ś chain :28",
+          "timestamp": 1699999972
+        },
+        {
+          "row_id": 30,
+          "role": "assistant",
+          "text": "literal:ś chain :29",
+          "timestamp": 1699999971
+        },
+        {
+          "row_id": 31,
+          "role": "user",
+          "text": "literal:ś chain :30",
+          "timestamp": 1699999970
+        },
+        {
+          "row_id": 32,
+          "role": "assistant",
+          "text": "literal:ś chain :31",
+          "timestamp": 1699999969
+        },
+        {
+          "row_id": 33,
+          "role": "user",
+          "text": "literal:ś chain :32",
+          "timestamp": 1699999968
+        },
+        {
+          "row_id": 34,
+          "role": "assistant",
+          "text": "literal:ś chain :33",
+          "timestamp": 1699999967
+        },
+        {
+          "row_id": 35,
+          "role": "user",
+          "text": "literal:ś chain :34",
+          "timestamp": 1699999966
+        },
+        {
+          "row_id": 36,
+          "role": "assistant",
+          "text": "literal:ś chain :35",
+          "timestamp": 1699999965
+        },
+        {
+          "row_id": 37,
+          "role": "user",
+          "text": "literal:ś chain :36",
+          "timestamp": 1699999964
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 15,
+        "source_returned": 15,
+        "has_older": true,
+        "older_cursor": "eyJiZWZvcmUiOjIzLCJnZW5lcmF0aW9uIjoiYjU3M2M4NzJkZDMzN2NkNzQ0YjU2ZDE0YTE1NzhlZjcwZDdjNGZiZTNiM2Y2YzI3MmY1ZTg4NGE0Y2MxOGQ2NCIsImxpbmVhZ2UiOlsibGl0ZXJhbDpcdTAxNWIgY2hhaW4gIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiODlkYzEzZjA0OGMwODk4ZmRmZDU5ZDg5NTYwNzNlOGJkZjJhMmQ2NzU5NDFjOWU2OTdiZDNlZGExMzk5YTg0YyIsInNlc3Npb24iOiJsaXRlcmFsOlx1MDE1YiBjaGFpbiAiLCJ1cHBlciI6NTIsInYiOjF91ZxfQg8fiEhvj0rvNICdDH2CVwPPKzfvyr44m5m74uc="
+      },
+      "window": {
+        "upper_bound": "62409f6f69945ebb53acb25ee5b736d0abb1e631984999fca68a4f27905b829d",
+        "history_generation": "b573c872dd337cd744b56d14a1578ef70d7c4fbe3b3f6c272f5e884a4cc18d64",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": false,
+        "is_empty": null
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      },
+      "profile": "default"
+    },
+    "running": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "literal:ś chain ",
+      "owner": {
+        "instance_id": "owner",
+        "profile_id": "fixture",
+        "authority_epoch": 1
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": 40,
+          "role": "assistant",
+          "text": "literal:ś chain :39",
+          "timestamp": 1699999961
+        },
+        {
+          "row_id": 41,
+          "role": "user",
+          "text": "literal:ś chain :40",
+          "timestamp": 1699999960
+        },
+        {
+          "row_id": 42,
+          "role": "assistant",
+          "text": "literal:ś chain :41",
+          "timestamp": 1699999959
+        },
+        {
+          "row_id": 43,
+          "role": "user",
+          "text": "literal:ś chain :42",
+          "timestamp": 1699999958
+        },
+        {
+          "row_id": 44,
+          "role": "assistant",
+          "text": "literal:ś chain :43",
+          "timestamp": 1699999957
+        },
+        {
+          "row_id": 45,
+          "role": "user",
+          "text": "literal:ś chain :44",
+          "timestamp": 1699999956
+        },
+        {
+          "row_id": 46,
+          "role": "assistant",
+          "text": "literal:ś chain :45",
+          "timestamp": 1699999955
+        },
+        {
+          "row_id": 47,
+          "role": "user",
+          "text": "literal:ś chain :46",
+          "timestamp": 1699999954
+        },
+        {
+          "row_id": 48,
+          "role": "assistant",
+          "text": "literal:ś chain :47",
+          "timestamp": 1699999953
+        },
+        {
+          "row_id": 49,
+          "role": "user",
+          "text": "literal:ś chain :48",
+          "timestamp": 1699999952
+        },
+        {
+          "row_id": 50,
+          "role": "assistant",
+          "text": "literal:ś chain :49",
+          "timestamp": 1699999951
+        },
+        {
+          "row_id": 51,
+          "role": "user",
+          "text": "literal:ś chain :50",
+          "timestamp": 1699999950
+        },
+        {
+          "row_id": 52,
+          "role": "assistant",
+          "text": "literal:ś chain :51",
+          "timestamp": 1699999949
+        },
+        {
+          "row_id": 53,
+          "role": "user",
+          "text": "synthetic incoming human",
+          "timestamp": 1793952205.6276708
+        },
+        {
+          "row_id": 54,
+          "role": "assistant",
+          "text": "synthetic completed assistant",
+          "timestamp": 1793952205.6357555
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 15,
+        "source_returned": 15,
+        "has_older": true,
+        "older_cursor": "eyJiZWZvcmUiOjQwLCJnZW5lcmF0aW9uIjoiY2ExNmM5Y2Q4ZTEwZmM0MjIxNDBkM2RhMDA2YmE0OTYzOWNjOWRjMTYzODQ4MTE2ZjYwZjQyZDMzZjUxZmU2YSIsImxpbmVhZ2UiOlsibGl0ZXJhbDpcdTAxNWIgY2hhaW4gIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiODlkYzEzZjA0OGMwODk4ZmRmZDU5ZDg5NTYwNzNlOGJkZjJhMmQ2NzU5NDFjOWU2OTdiZDNlZGExMzk5YTg0YyIsInNlc3Npb24iOiJsaXRlcmFsOlx1MDE1YiBjaGFpbiAiLCJ1cHBlciI6NTQsInYiOjF9-nbJl4_GaJK-fbKw0SyCQBPVbG1ZRaWuJq5VmHsuuPc="
+      },
+      "window": {
+        "upper_bound": "e5417a0f92516b36caeb37760d6536c1b3115154e2062c0639812fdef5d5be50",
+        "history_generation": "ca16c9cd8e10fc422140d3da006ba49639cc9dc163848116f60f42d33f51fe6a",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": false,
+        "is_empty": null
+      },
+      "execution": {
+        "state": "running",
+        "execution_generation": 17,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      },
+      "profile": "default"
+    },
+    "after_completion_without_idle_proof": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "literal:ś chain ",
+      "owner": {
+        "instance_id": "owner",
+        "profile_id": "fixture",
+        "authority_epoch": 1
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": 40,
+          "role": "assistant",
+          "text": "literal:ś chain :39",
+          "timestamp": 1699999961
+        },
+        {
+          "row_id": 41,
+          "role": "user",
+          "text": "literal:ś chain :40",
+          "timestamp": 1699999960
+        },
+        {
+          "row_id": 42,
+          "role": "assistant",
+          "text": "literal:ś chain :41",
+          "timestamp": 1699999959
+        },
+        {
+          "row_id": 43,
+          "role": "user",
+          "text": "literal:ś chain :42",
+          "timestamp": 1699999958
+        },
+        {
+          "row_id": 44,
+          "role": "assistant",
+          "text": "literal:ś chain :43",
+          "timestamp": 1699999957
+        },
+        {
+          "row_id": 45,
+          "role": "user",
+          "text": "literal:ś chain :44",
+          "timestamp": 1699999956
+        },
+        {
+          "row_id": 46,
+          "role": "assistant",
+          "text": "literal:ś chain :45",
+          "timestamp": 1699999955
+        },
+        {
+          "row_id": 47,
+          "role": "user",
+          "text": "literal:ś chain :46",
+          "timestamp": 1699999954
+        },
+        {
+          "row_id": 48,
+          "role": "assistant",
+          "text": "literal:ś chain :47",
+          "timestamp": 1699999953
+        },
+        {
+          "row_id": 49,
+          "role": "user",
+          "text": "literal:ś chain :48",
+          "timestamp": 1699999952
+        },
+        {
+          "row_id": 50,
+          "role": "assistant",
+          "text": "literal:ś chain :49",
+          "timestamp": 1699999951
+        },
+        {
+          "row_id": 51,
+          "role": "user",
+          "text": "literal:ś chain :50",
+          "timestamp": 1699999950
+        },
+        {
+          "row_id": 52,
+          "role": "assistant",
+          "text": "literal:ś chain :51",
+          "timestamp": 1699999949
+        },
+        {
+          "row_id": 53,
+          "role": "user",
+          "text": "synthetic incoming human",
+          "timestamp": 1793952205.6276708
+        },
+        {
+          "row_id": 54,
+          "role": "assistant",
+          "text": "synthetic completed assistant",
+          "timestamp": 1793952205.6357555
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 15,
+        "source_returned": 15,
+        "has_older": true,
+        "older_cursor": "eyJiZWZvcmUiOjQwLCJnZW5lcmF0aW9uIjoiY2ExNmM5Y2Q4ZTEwZmM0MjIxNDBkM2RhMDA2YmE0OTYzOWNjOWRjMTYzODQ4MTE2ZjYwZjQyZDMzZjUxZmU2YSIsImxpbmVhZ2UiOlsibGl0ZXJhbDpcdTAxNWIgY2hhaW4gIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiODlkYzEzZjA0OGMwODk4ZmRmZDU5ZDg5NTYwNzNlOGJkZjJhMmQ2NzU5NDFjOWU2OTdiZDNlZGExMzk5YTg0YyIsInNlc3Npb24iOiJsaXRlcmFsOlx1MDE1YiBjaGFpbiAiLCJ1cHBlciI6NTQsInYiOjF9-nbJl4_GaJK-fbKw0SyCQBPVbG1ZRaWuJq5VmHsuuPc="
+      },
+      "window": {
+        "upper_bound": "e5417a0f92516b36caeb37760d6536c1b3115154e2062c0639812fdef5d5be50",
+        "history_generation": "ca16c9cd8e10fc422140d3da006ba49639cc9dc163848116f60f42d33f51fe6a",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": false,
+        "is_empty": null
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      },
+      "profile": "default"
+    },
+    "structural_refusal": {
+      "detail": {
+        "code": "refresh_required"
+      }
+    }
+  }
+}

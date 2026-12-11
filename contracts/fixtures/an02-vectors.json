@@ -1,0 +1,65 @@
+{
+  "producer": "unmodified fcm.request_reference",
+  "vectors": [
+    {
+      "profile": "default",
+      "session_id": "A",
+      "admission_id": "fixture-admission",
+      "execution_generation": 7,
+      "owner_binding": [
+        "default",
+        "fixture-core",
+        "fixture-profile",
+        1
+      ],
+      "device": "12345678-1234-4abc-8def-1234567890ab",
+      "python_json": "[\"default\",\"A\",\"admission:fixture-admission\",7,[\"default\",\"fixture-core\",\"fixture-profile\",1],\"12345678-1234-4abc-8def-1234567890ab\"]",
+      "reference": "34345db262f32c70aa797df56857e9decf2a37cb95bd14a10c59b2ae20c202b2"
+    },
+    {
+      "profile": "default",
+      "session_id": "A",
+      "admission_id": "other-admission",
+      "execution_generation": 8,
+      "owner_binding": [
+        "default",
+        "fixture-core",
+        "fixture-profile",
+        1
+      ],
+      "device": "12345678-1234-4abc-8def-1234567890ab",
+      "python_json": "[\"default\",\"A\",\"admission:other-admission\",8,[\"default\",\"fixture-core\",\"fixture-profile\",1],\"12345678-1234-4abc-8def-1234567890ab\"]",
+      "reference": "ce4038e4919ccf56039954a5b88eb12e1e33f0a68a9191c6c1f82dd5f918b48a"
+    },
+    {
+      "profile": "default",
+      "session_id": " SID /\"\\\n\t\b\f\r\u0000\u001f\u007f \u0105\u0107\ud83d\ude00 ",
+      "admission_id": " AID/\"\\\ud83d\ude80 ",
+      "execution_generation": 9223372036854775807,
+      "owner_binding": [
+        "default",
+        " core/\u00e9\ud83d\ude00 ",
+        "profile\t\\\"",
+        9007199254740993
+      ],
+      "device": "12345678-1234-4abc-8def-1234567890ab",
+      "python_json": "[\"default\",\" SID /\\\"\\\\\\n\\t\\b\\f\\r\\u0000\\u001f\\u007f \\u0105\\u0107\\ud83d\\ude00 \",\"admission: AID/\\\"\\\\\\ud83d\\ude80 \",9223372036854775807,[\"default\",\" core/\\u00e9\\ud83d\\ude00 \",\"profile\\t\\\\\\\"\",9007199254740993],\"12345678-1234-4abc-8def-1234567890ab\"]",
+      "reference": "3822e0a40e1061317042af1bb25c6fe52bcc702da4660de2cc8c680e8eec8dc9"
+    },
+    {
+      "profile": "default",
+      "session_id": "literal-zero",
+      "admission_id": "literal-aid",
+      "execution_generation": 0,
+      "owner_binding": [
+        "default",
+        "\u2028\u2029",
+        "\ud800",
+        0
+      ],
+      "device": "12345678-1234-4abc-8def-1234567890ab",
+      "python_json": "[\"default\",\"literal-zero\",\"admission:literal-aid\",0,[\"default\",\"\\u2028\\u2029\",\"\\ud800\",0],\"12345678-1234-4abc-8def-1234567890ab\"]",
+      "reference": "c0ff0f78062fc9439f3676f0cfa8e97648c592e59156b3d2064837d7baf3038b"
+    }
+  ]
+}

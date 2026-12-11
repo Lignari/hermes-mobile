@@ -1,0 +1,39 @@
+{
+  "synthetic_only": true,
+  "google_called": false,
+  "producer": "hermes_mobile_bridge.fcm.FCM.payload",
+  "producer_sha256": "fa1a5ff25e285548b488d7a9e55476b362ac782aad4ec3574f08021e5c60ab1d",
+  "test_sha256": "b4dbf789c0b78625cbc2f4cf4323e2a4c69daab80a279e2c546945714c95a37f",
+  "cases": {
+    "admission.changed": {
+      "file": "admission.changed.json",
+      "sha256": "866a08819be488248c8dab2154e0d9497765fe5076090c60c69613b375f2aad2",
+      "ref": "5efbab610f0e22d37a3070f3a5dd65bfc22986a569936fb3a46aa389bb61407f",
+      "byte_count": 231
+    },
+    "approval.request": {
+      "file": "approval.request.json",
+      "sha256": "09ac98e37fc5d719e54f304328da2456d4d2cb1d88267b60d38070407104aba3",
+      "ref": "f41bb89a09495f9449a43929fee35ce7e1cfc4956a82f473d3eba51b36b8ba30",
+      "byte_count": 230
+    },
+    "approval.settled": {
+      "file": "approval.settled.json",
+      "sha256": "da4fad3ec176d4c9a949e5d9d51fd402c999adaaeb9083ed35288785b9f0520c",
+      "ref": "f41bb89a09495f9449a43929fee35ce7e1cfc4956a82f473d3eba51b36b8ba30",
+      "byte_count": 230
+    },
+    "clarify.request": {
+      "file": "clarify.request.json",
+      "sha256": "3cc5f8dca9a905a47bebe7e17f78ed25300b6b453755f320c03880538ca98684",
+      "ref": "9d19c68ef1f6d9ec4e3978e45eb0075ead43b33af9c4dd08e25e5561f235b848",
+      "byte_count": 229
+    },
+    "clarify.settled": {
+      "file": "clarify.settled.json",
+      "sha256": "038fdf58aad82f01bd318f3d561b7046d93fabc54ef0ef921a62b32eaa341cc8",
+      "ref": "9d19c68ef1f6d9ec4e3978e45eb0075ead43b33af9c4dd08e25e5561f235b848",
+      "byte_count": 229
+    }
+  }
+}

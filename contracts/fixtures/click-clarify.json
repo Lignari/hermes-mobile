@@ -1,0 +1,50 @@
+{
+  "synthetic_native_owner": true,
+  "google_called": false,
+  "fcm_wire": "{\"message\":{\"token\":\"synthetic-target-token\",\"data\":{\"version\":\"1\",\"type\":\"clarify.request\",\"ref\":\"df6417a16302ac9555412d5b163d2f36194b825fef78bbaa838c1f75188306e5\"},\"android\":{\"priority\":\"HIGH\",\"ttl\":\"900s\"}}}",
+  "hint_wire": "{\"version\":1,\"type\":\"clarify.request\",\"ref\":\"df6417a16302ac9555412d5b163d2f36194b825fef78bbaa838c1f75188306e5\"}",
+  "exact_body": "{\"session_id\":\"synthetic-session\",\"prompt_id\":\"synthetic-clarify\",\"execution_generation\":7,\"notification_ref\":\"df6417a16302ac9555412d5b163d2f36194b825fef78bbaa838c1f75188306e5\",\"request\":{\"prompt_id\":\"synthetic-clarify\",\"execution_generation\":7,\"kind\":\"clarify\",\"description\":\"SYNTHETIC CURRENT REQUEST\",\"command\":\"synthetic-command\",\"choices\":[\"a\",\"b\"]},\"resolved\":false,\"snapshot\":{\"session_id\":\"synthetic-session\",\"title\":null,\"cwd\":null,\"messages\":[],\"pending\":[{\"prompt_id\":\"synthetic-clarify\",\"execution_generation\":7,\"kind\":\"clarify\",\"description\":\"SYNTHETIC CURRENT REQUEST\",\"command\":\"synthetic-command\",\"choices\":[\"a\",\"b\"]}],\"state\":\"unknown\",\"execution_generation\":7,\"pending_admissions\":[],\"raw_message_count\":0,\"raw_pending_admission_count\":0,\"authority_epoch\":9,\"revision\":null,\"history_coverage\":{\"coverage\":\"canonical-resume-snapshot\",\"atomic\":false,\"complete\":null},\"history_complete\":null,\"history_has_more\":null,\"history_archive_truncated\":false}}",
+  "settled_body": "{\"session_id\":\"synthetic-session\",\"prompt_id\":\"synthetic-clarify\",\"execution_generation\":7,\"notification_ref\":\"df6417a16302ac9555412d5b163d2f36194b825fef78bbaa838c1f75188306e5\",\"request\":null,\"resolved\":true,\"snapshot\":{\"session_id\":\"synthetic-session\",\"title\":null,\"cwd\":null,\"messages\":[],\"pending\":[{\"prompt_id\":\"synthetic-clarify\",\"execution_generation\":7,\"kind\":\"approval\",\"description\":\"SYNTHETIC CURRENT REQUEST\",\"command\":\"synthetic-command\",\"choices\":[\"a\",\"b\"]}],\"state\":\"unknown\",\"execution_generation\":7,\"pending_admissions\":[],\"raw_message_count\":0,\"raw_pending_admission_count\":0,\"authority_epoch\":9,\"revision\":null,\"history_coverage\":{\"coverage\":\"canonical-resume-snapshot\",\"atomic\":false,\"complete\":null},\"history_complete\":null,\"history_has_more\":null,\"history_archive_truncated\":false}}",
+  "native_trace": [
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.resume",
+      "params": {
+        "session_id": "synthetic-session",
+        "display_projection": true,
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.resume",
+      "params": {
+        "session_id": "synthetic-session",
+        "display_projection": true,
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    }
+  ]
+}

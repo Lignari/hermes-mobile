@@ -1,0 +1,652 @@
+{
+  "initial": {
+    "schema_version": 1,
+    "available": true,
+    "session_id": "fixture-session",
+    "owner": {
+      "instance_id": "fixture-owner",
+      "profile_id": "fixture-profile",
+      "authority_epoch": 1
+    },
+    "coverage": "owner-passive-display-window-v1",
+    "authoritative_display": true,
+    "atomic": false,
+    "messages": [
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 32",
+        "timestamp": 1700000032.0,
+        "row_id": 33
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 33",
+        "timestamp": 1700000033.0,
+        "row_id": 34
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 34",
+        "timestamp": 1700000034.0,
+        "row_id": 35
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 35",
+        "timestamp": 1700000035.0,
+        "row_id": 36
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 36",
+        "timestamp": 1700000036.0,
+        "row_id": 37
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 37",
+        "timestamp": 1700000037.0,
+        "row_id": 38
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 38",
+        "timestamp": 1700000038.0,
+        "row_id": 39
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 39",
+        "timestamp": 1700000039.0,
+        "row_id": 40
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 40",
+        "timestamp": 1700000040.0,
+        "row_id": 41
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 41",
+        "timestamp": 1700000041.0,
+        "row_id": 42
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 42",
+        "timestamp": 1700000042.0,
+        "row_id": 43
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 43",
+        "timestamp": 1700000043.0,
+        "row_id": 44
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 44",
+        "timestamp": 1700000044.0,
+        "row_id": 45
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 45",
+        "timestamp": 1700000045.0,
+        "row_id": 46
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 46",
+        "timestamp": 1700000046.0,
+        "row_id": 47
+      }
+    ],
+    "pagination": {
+      "limit": 15,
+      "returned": 15,
+      "source_returned": 15,
+      "has_older": true,
+      "older_cursor": "eyJiZWZvcmUiOjMzLCJnZW5lcmF0aW9uIjoiNmZiZTFlZWM2NzRmZmVlYzQ5MDZkYjY1NTJmOGQ5OTVhZWQxNmY3M2MzMzRiZDA5ZDg1MGE4Yjc3MTA0OWIyZiIsImxpbmVhZ2UiOlsiZml4dHVyZS1zZXNzaW9uIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiMjYyOTQ2YjAwMTc4NTE3MjNiZjM1YmEzNWQ2YjY5MDRjNTFjMTU5OTExN2NiMmEwZDVhYTVmYjMzM2I3MjVkYSIsInNlc3Npb24iOiJmaXh0dXJlLXNlc3Npb24iLCJ1cHBlciI6NDcsInYiOjF9KLzo6fK7ZnAa--N17U2nCKYDlMiXIowW3d4KSEGmXVE="
+    },
+    "window": {
+      "upper_bound": "b585f0ee65117557820d9e8948aaa616165dc83de42803700cec1b87489844fb",
+      "history_generation": "6fbe1eec674ffeec4906db6552f8d995aed16f73c334bd09d850a8b771049b2f",
+      "projection_version": "canonical-display-v1"
+    },
+    "raw_state": {
+      "known": false,
+      "is_empty": null
+    },
+    "execution": {
+      "state": "unknown",
+      "execution_generation": null,
+      "inflight": null
+    },
+    "stream": {
+      "replay_epoch": null,
+      "last_sequence": null
+    }
+  },
+  "initial_older": {
+    "schema_version": 1,
+    "available": true,
+    "session_id": "fixture-session",
+    "owner": {
+      "instance_id": "fixture-owner",
+      "profile_id": "fixture-profile",
+      "authority_epoch": 1
+    },
+    "coverage": "owner-passive-display-window-v1",
+    "authoritative_display": true,
+    "atomic": false,
+    "messages": [
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 17",
+        "timestamp": 1700000017.0,
+        "row_id": 18
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 18",
+        "timestamp": 1700000018.0,
+        "row_id": 19
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 19",
+        "timestamp": 1700000019.0,
+        "row_id": 20
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 20",
+        "timestamp": 1700000020.0,
+        "row_id": 21
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 21",
+        "timestamp": 1700000021.0,
+        "row_id": 22
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 22",
+        "timestamp": 1700000022.0,
+        "row_id": 23
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 23",
+        "timestamp": 1700000023.0,
+        "row_id": 24
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 24",
+        "timestamp": 1700000024.0,
+        "row_id": 25
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 25",
+        "timestamp": 1700000025.0,
+        "row_id": 26
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 26",
+        "timestamp": 1700000026.0,
+        "row_id": 27
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 27",
+        "timestamp": 1700000027.0,
+        "row_id": 28
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 28",
+        "timestamp": 1700000028.0,
+        "row_id": 29
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 29",
+        "timestamp": 1700000029.0,
+        "row_id": 30
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 30",
+        "timestamp": 1700000030.0,
+        "row_id": 31
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 31",
+        "timestamp": 1700000031.0,
+        "row_id": 32
+      }
+    ],
+    "pagination": {
+      "limit": 15,
+      "returned": 15,
+      "source_returned": 15,
+      "has_older": true,
+      "older_cursor": "eyJiZWZvcmUiOjE4LCJnZW5lcmF0aW9uIjoiNmZiZTFlZWM2NzRmZmVlYzQ5MDZkYjY1NTJmOGQ5OTVhZWQxNmY3M2MzMzRiZDA5ZDg1MGE4Yjc3MTA0OWIyZiIsImxpbmVhZ2UiOlsiZml4dHVyZS1zZXNzaW9uIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiMjYyOTQ2YjAwMTc4NTE3MjNiZjM1YmEzNWQ2YjY5MDRjNTFjMTU5OTExN2NiMmEwZDVhYTVmYjMzM2I3MjVkYSIsInNlc3Npb24iOiJmaXh0dXJlLXNlc3Npb24iLCJ1cHBlciI6NDcsInYiOjF9zJPX-jziUkeiaAl1MnGU1hjz5Ex_tUTxxCoBge-faeI="
+    },
+    "window": {
+      "upper_bound": "b585f0ee65117557820d9e8948aaa616165dc83de42803700cec1b87489844fb",
+      "history_generation": "6fbe1eec674ffeec4906db6552f8d995aed16f73c334bd09d850a8b771049b2f",
+      "projection_version": "canonical-display-v1"
+    },
+    "raw_state": {
+      "known": false,
+      "is_empty": null
+    },
+    "execution": {
+      "state": "unknown",
+      "execution_generation": null,
+      "inflight": null
+    },
+    "stream": {
+      "replay_epoch": null,
+      "last_sequence": null
+    }
+  },
+  "fresh": {
+    "schema_version": 1,
+    "available": true,
+    "session_id": "fixture-session",
+    "owner": {
+      "instance_id": "fixture-owner",
+      "profile_id": "fixture-profile",
+      "authority_epoch": 1
+    },
+    "coverage": "owner-passive-display-window-v1",
+    "authoritative_display": true,
+    "atomic": false,
+    "messages": [
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 72",
+        "timestamp": 1700000072.0,
+        "row_id": 73
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 73",
+        "timestamp": 1700000073.0,
+        "row_id": 74
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 74",
+        "timestamp": 1700000074.0,
+        "row_id": 75
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 75",
+        "timestamp": 1700000075.0,
+        "row_id": 76
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 76",
+        "timestamp": 1700000076.0,
+        "row_id": 77
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 77",
+        "timestamp": 1700000077.0,
+        "row_id": 78
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 78",
+        "timestamp": 1700000078.0,
+        "row_id": 79
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 79",
+        "timestamp": 1700000079.0,
+        "row_id": 80
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 80",
+        "timestamp": 1700000080.0,
+        "row_id": 81
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 81",
+        "timestamp": 1700000081.0,
+        "row_id": 82
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 82",
+        "timestamp": 1700000082.0,
+        "row_id": 83
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 83",
+        "timestamp": 1700000083.0,
+        "row_id": 84
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 84",
+        "timestamp": 1700000084.0,
+        "row_id": 85
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 85",
+        "timestamp": 1700000085.0,
+        "row_id": 86
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 86",
+        "timestamp": 1700000086.0,
+        "row_id": 87
+      }
+    ],
+    "pagination": {
+      "limit": 15,
+      "returned": 15,
+      "source_returned": 15,
+      "has_older": true,
+      "older_cursor": "eyJiZWZvcmUiOjczLCJnZW5lcmF0aW9uIjoiYjg5NTdiMGU4MWEzZWUzNjYzZDkxNjgwOGFiNDRhNzI1N2E4ODI1MjZlZDZjNjljNTNhYzNjZDVmNjlhMTZmMCIsImxpbmVhZ2UiOlsiZml4dHVyZS1zZXNzaW9uIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiMjYyOTQ2YjAwMTc4NTE3MjNiZjM1YmEzNWQ2YjY5MDRjNTFjMTU5OTExN2NiMmEwZDVhYTVmYjMzM2I3MjVkYSIsInNlc3Npb24iOiJmaXh0dXJlLXNlc3Npb24iLCJ1cHBlciI6ODcsInYiOjF9YHhfDFNGFp10s1KRIo_KGuaJ4XerXsz5YD-5psSyuRA="
+    },
+    "window": {
+      "upper_bound": "69c671d17c47c49d5cf7b92d1e6b8b2de75269019292037e79dde5084ae9d0e1",
+      "history_generation": "b8957b0e81a3ee3663d916808ab44a7257a882526ed6c69c53ac3cd5f69a16f0",
+      "projection_version": "canonical-display-v1"
+    },
+    "raw_state": {
+      "known": false,
+      "is_empty": null
+    },
+    "execution": {
+      "state": "unknown",
+      "execution_generation": null,
+      "inflight": null
+    },
+    "stream": {
+      "replay_epoch": null,
+      "last_sequence": null
+    }
+  },
+  "fresh_older": {
+    "schema_version": 1,
+    "available": true,
+    "session_id": "fixture-session",
+    "owner": {
+      "instance_id": "fixture-owner",
+      "profile_id": "fixture-profile",
+      "authority_epoch": 1
+    },
+    "coverage": "owner-passive-display-window-v1",
+    "authoritative_display": true,
+    "atomic": false,
+    "messages": [
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 57",
+        "timestamp": 1700000057.0,
+        "row_id": 58
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 58",
+        "timestamp": 1700000058.0,
+        "row_id": 59
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 59",
+        "timestamp": 1700000059.0,
+        "row_id": 60
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 60",
+        "timestamp": 1700000060.0,
+        "row_id": 61
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 61",
+        "timestamp": 1700000061.0,
+        "row_id": 62
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 62",
+        "timestamp": 1700000062.0,
+        "row_id": 63
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 63",
+        "timestamp": 1700000063.0,
+        "row_id": 64
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 64",
+        "timestamp": 1700000064.0,
+        "row_id": 65
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 65",
+        "timestamp": 1700000065.0,
+        "row_id": 66
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 66",
+        "timestamp": 1700000066.0,
+        "row_id": 67
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 67",
+        "timestamp": 1700000067.0,
+        "row_id": 68
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 68",
+        "timestamp": 1700000068.0,
+        "row_id": 69
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 69",
+        "timestamp": 1700000069.0,
+        "row_id": 70
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 70",
+        "timestamp": 1700000070.0,
+        "row_id": 71
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 71",
+        "timestamp": 1700000071.0,
+        "row_id": 72
+      }
+    ],
+    "pagination": {
+      "limit": 15,
+      "returned": 15,
+      "source_returned": 15,
+      "has_older": true,
+      "older_cursor": "eyJiZWZvcmUiOjU4LCJnZW5lcmF0aW9uIjoiYjg5NTdiMGU4MWEzZWUzNjYzZDkxNjgwOGFiNDRhNzI1N2E4ODI1MjZlZDZjNjljNTNhYzNjZDVmNjlhMTZmMCIsImxpbmVhZ2UiOlsiZml4dHVyZS1zZXNzaW9uIl0sInByb2plY3Rpb24iOiJjYW5vbmljYWwtZGlzcGxheS12MSIsInNjb3BlIjoiMjYyOTQ2YjAwMTc4NTE3MjNiZjM1YmEzNWQ2YjY5MDRjNTFjMTU5OTExN2NiMmEwZDVhYTVmYjMzM2I3MjVkYSIsInNlc3Npb24iOiJmaXh0dXJlLXNlc3Npb24iLCJ1cHBlciI6ODcsInYiOjF9NbbXnbytK5rw04QlIZyZ6ZcB7c9M5sM4T_go_MqavFQ="
+    },
+    "window": {
+      "upper_bound": "69c671d17c47c49d5cf7b92d1e6b8b2de75269019292037e79dde5084ae9d0e1",
+      "history_generation": "b8957b0e81a3ee3663d916808ab44a7257a882526ed6c69c53ac3cd5f69a16f0",
+      "projection_version": "canonical-display-v1"
+    },
+    "raw_state": {
+      "known": false,
+      "is_empty": null
+    },
+    "execution": {
+      "state": "unknown",
+      "execution_generation": null,
+      "inflight": null
+    },
+    "stream": {
+      "replay_epoch": null,
+      "last_sequence": null
+    }
+  },
+  "archive_older": {
+    "schema_version": 1,
+    "available": true,
+    "session_id": "fixture-session",
+    "owner": {
+      "instance_id": "fixture-owner",
+      "profile_id": "fixture-profile",
+      "authority_epoch": 1
+    },
+    "coverage": "owner-passive-display-window-v1",
+    "authoritative_display": true,
+    "atomic": false,
+    "messages": [
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 2",
+        "timestamp": 1700000002.0,
+        "row_id": 3
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 3",
+        "timestamp": 1700000003.0,
+        "row_id": 4
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 4",
+        "timestamp": 1700000004.0,
+        "row_id": 5
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 5",
+        "timestamp": 1700000005.0,
+        "row_id": 6
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 6",
+        "timestamp": 1700000006.0,
+        "row_id": 7
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 7",
+        "timestamp": 1700000007.0,
+        "row_id": 8
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 8",
+        "timestamp": 1700000008.0,
+        "row_id": 9
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 9",
+        "timestamp": 1700000009.0,
+        "row_id": 10
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 10",
+        "timestamp": 1700000010.0,
+        "row_id": 11
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 11",
+        "timestamp": 1700000011.0,
+        "row_id": 12
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 12",
+        "timestamp": 1700000012.0,
+        "row_id": 13
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 13",
+        "timestamp": 1700000013.0,
+        "row_id": 14
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 14",
+        "timestamp": 1700000014.0,
+        "row_id": 15
+      },
+      {
+        "role": "assistant",
+        "text": "Synthetic long-gap fixture message 15",
+        "timestamp": 1700000015.0,
+        "row_id": 16
+      },
+      {
+        "role": "user",
+        "text": "Synthetic long-gap fixture message 16",
+        "timestamp": 1700000016.0,
+        "row_id": 17
+      }
+    ],
+    "pagination": {
+      "limit": 15,
+      "returned": 15,
+      "source_returned": 15,
+      "has_older": true,
+      "older_cursor": "eyJiZWZvcmUiOjMsImdlbmVyYXRpb24iOiI2ZmJlMWVlYzY3NGZmZWVjNDkwNmRiNjU1MmY4ZDk5NWFlZDE2ZjczYzMzNGJkMDlkODUwYThiNzcxMDQ5YjJmIiwibGluZWFnZSI6WyJmaXh0dXJlLXNlc3Npb24iXSwicHJvamVjdGlvbiI6ImNhbm9uaWNhbC1kaXNwbGF5LXYxIiwic2NvcGUiOiIyNjI5NDZiMDAxNzg1MTcyM2JmMzViYTM1ZDZiNjkwNGM1MWMxNTk5MTE3Y2IyYTBkNWFhNWZiMzMzYjcyNWRhIiwic2Vzc2lvbiI6ImZpeHR1cmUtc2Vzc2lvbiIsInVwcGVyIjo0NywidiI6MX3xdOTmJvV5L_6WJIFnMiEa2egxq9WQtrojet9-rBjdDw=="
+    },
+    "window": {
+      "upper_bound": "b585f0ee65117557820d9e8948aaa616165dc83de42803700cec1b87489844fb",
+      "history_generation": "6fbe1eec674ffeec4906db6552f8d995aed16f73c334bd09d850a8b771049b2f",
+      "projection_version": "canonical-display-v1"
+    },
+    "raw_state": {
+      "known": false,
+      "is_empty": null
+    },
+    "execution": {
+      "state": "unknown",
+      "execution_generation": null,
+      "inflight": null
+    },
+    "stream": {
+      "replay_epoch": null,
+      "last_sequence": null
+    }
+  }
+}

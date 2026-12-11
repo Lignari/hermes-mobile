@@ -1,0 +1,21 @@
+{
+  "synthetic_authority_fixture_not_production": true,
+  "credentials_replaced_with_obvious_test_values": true,
+  "producer": "create_app ASGI + Store request/poll/approve_pairing",
+  "started": {
+    "pairing_id": "d8f03ab4-ff14-4bf8-8655-83a03cba508a",
+    "status": "pending"
+  },
+  "waiting": {
+    "pairing_id": "d8f03ab4-ff14-4bf8-8655-83a03cba508a",
+    "status": "pending"
+  },
+  "approved": {
+    "pairing_id": "d8f03ab4-ff14-4bf8-8655-83a03cba508a",
+    "status": "approved",
+    "access_token": "synthetic-access",
+    "refresh_token": "synthetic-refresh",
+    "expires_in": 900,
+    "token_type": "Bearer"
+  }
+}

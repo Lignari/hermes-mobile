@@ -1,0 +1,1027 @@
+{
+  "synthetic_fixture_not_live": true,
+  "source_file": "display-contract-owner/results/candidate/bridge.json",
+  "source_sha256": "7d2d320c68af32d509f211cc3fc2bffdcb5798bda1488f3141fbb46e3012580c",
+  "source_parser_sha256": "e8ba2158e521145d5d91315687c5f27303660c2a9bebb4e0465ae089765a7f64",
+  "extraction": "records[name,oracle_text,parsed] in original order; parsed pages unchanged",
+  "records": [
+    {
+      "name": "final-only-decoded",
+      "oracle_text": "Durable reply",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "",
+            "display_content": "Durable reply",
+            "display_commentary": [],
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Durable reply"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "final-only-json",
+      "oracle_text": "Durable reply",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": "1",
+            "role": "assistant",
+            "text": "",
+            "display_content": "Durable reply",
+            "display_commentary": [],
+            "codex_message_items": "[{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"Durable reply\"}]}]"
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "explicit-empty-veto",
+      "oracle_text": "",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 317,
+            "role": "assistant",
+            "text": "Working",
+            "display_content": "",
+            "display_commentary": [],
+            "reasoning": "PRIVATE_REASONING_FIXTURE",
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "commentary",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Working"
+                  }
+                ]
+              },
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Stale sidecar final"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "public-override",
+      "oracle_text": "Canonical reply",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "RAW_OLD_CONTENT_FIXTURE",
+            "display_content": "Canonical reply",
+            "display_commentary": [],
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Stale sidecar final"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "public-commentary",
+      "oracle_text": "Durable reply",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "",
+            "display_content": "Durable reply",
+            "display_commentary": [],
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "commentary",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "RAW_COMMENTARY_FIXTURE"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "empty-commentary-veto",
+      "oracle_text": "",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "",
+            "display_content": "",
+            "display_commentary": [],
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "commentary",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "RAW_COMMENTARY_FIXTURE"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "reasoning-arguments-only",
+      "oracle_text": "",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 110,
+            "role": "assistant",
+            "text": "",
+            "tool_calls": [
+              {
+                "id": "call-1",
+                "type": "function",
+                "function": {
+                  "name": "terminal",
+                  "arguments": "{\"command\":\"PRIVATE_ARGUMENTS_FIXTURE\"}"
+                }
+              }
+            ],
+            "reasoning": "PRIVATE_REASONING_FIXTURE",
+            "reasoning_content": "PRIVATE_REASONING_CONTENT_FIXTURE",
+            "reasoning_details": [
+              {
+                "text": "PRIVATE_DETAIL_FIXTURE"
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "analysis-only",
+      "oracle_text": "",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "",
+            "display_content": "",
+            "display_commentary": [],
+            "codex_reasoning_items": [
+              {
+                "type": "reasoning",
+                "encrypted_content": "PRIVATE_OPAQUE_FIXTURE"
+              }
+            ],
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "analysis",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "PRIVATE_ANALYSIS_FIXTURE"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "provider-non-message-private",
+      "oracle_text": "",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "",
+            "display_content": "",
+            "display_commentary": [],
+            "codex_message_items": [
+              {
+                "type": "function_call",
+                "role": "assistant",
+                "phase": "final",
+                "arguments": "PRIVATE_ARGUMENTS_FIXTURE",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "PRIVATE_TOOL_MARKER_FIXTURE"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "plain-text",
+      "oracle_text": "exact\nbody",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": "1",
+            "role": "assistant",
+            "text": "exact\nbody"
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "legacy-unphased",
+      "oracle_text": "Legacy reply",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "",
+            "display_content": "Legacy reply",
+            "display_commentary": [],
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Legacy reply"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "legacy-final-phase",
+      "oracle_text": "Legacy final reply",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "",
+            "display_content": "Legacy final reply",
+            "display_commentary": [],
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Legacy final reply"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "malformed-sidecar",
+      "oracle_text": "",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "",
+            "display_content": "",
+            "display_commentary": [],
+            "codex_message_items": "{invalid"
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "hidden-marker",
+      "oracle_text": "",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 1,
+            "role": "assistant",
+            "text": "PRIVATE_TOOL_MARKER_FIXTURE",
+            "display_content": "",
+            "display_commentary": [],
+            "display_kind": "hidden",
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "PRIVATE_TOOL_MARKER_FIXTURE"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "public-user",
+      "oracle_text": "literal",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": "1",
+            "role": "user",
+            "text": "literal"
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    },
+    {
+      "name": "commentary-and-final",
+      "oracle_text": "Working through the approach...Here is the full response you saw live.",
+      "parsed": {
+        "schema_version": 1,
+        "available": true,
+        "session_id": " literal:ś-canonical ",
+        "owner": {
+          "instance_id": "core-fixture",
+          "profile_id": "canonical-profile-home",
+          "authority_epoch": 12
+        },
+        "coverage": "owner-passive-display-window-v1",
+        "authoritative_display": true,
+        "atomic": false,
+        "messages": [
+          {
+            "row_id": 110,
+            "role": "assistant",
+            "text": "",
+            "display_content": "Working through the approach...Here is the full response you saw live.",
+            "display_commentary": [],
+            "codex_message_items": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "analysis",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "PRIVATE_ANALYSIS_FIXTURE"
+                  }
+                ]
+              },
+              {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Here is the full response you saw live."
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pagination": {
+          "limit": 15,
+          "returned": 1,
+          "source_returned": 1,
+          "has_older": true,
+          "older_cursor": "producer/opaque+=next"
+        },
+        "window": {
+          "upper_bound": "upper",
+          "history_generation": "generation",
+          "projection_version": "canonical-display-v1"
+        },
+        "raw_state": {
+          "known": false,
+          "is_empty": null
+        },
+        "execution": {
+          "state": "unknown",
+          "execution_generation": null,
+          "inflight": null
+        },
+        "stream": {
+          "replay_epoch": null,
+          "last_sequence": null
+        },
+        "profile": "default"
+      }
+    }
+  ]
+}

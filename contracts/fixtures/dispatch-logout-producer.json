@@ -1,0 +1,27 @@
+{
+  "scope_ref": "c72c1888f3e394bb8e025caf11aa074fc2097a133ec3995431bdacef715d88c9",
+  "subscribed_wire": "{\"version\":1,\"type\":\"subscribed\",\"ref\":\"c72c1888f3e394bb8e025caf11aa074fc2097a133ec3995431bdacef715d88c9\"}",
+  "fcm_wire": "{\"message\":{\"token\":\"synthetic-target-token\",\"data\":{\"version\":\"1\",\"type\":\"admission.changed\",\"ref\":\"6284dfe1351416518841b928771817c9259e48d985456cebf75eb473278d1812\"},\"android\":{\"priority\":\"HIGH\",\"ttl\":\"900s\"}}}",
+  "stop_body": "{\"version\":1,\"scope_ref\":\"c72c1888f3e394bb8e025caf11aa074fc2097a133ec3995431bdacef715d88c9\",\"result\":\"stopped\"}",
+  "synthetic_provider": true,
+  "google_called": false,
+  "rpc_methods": [
+    "runtime.describe",
+    "runtime.describe",
+    "session.info",
+    "runtime.describe",
+    "runtime.describe",
+    "signals.watch",
+    "runtime.describe",
+    "runtime.describe",
+    "session.info",
+    "runtime.describe",
+    "runtime.describe",
+    "runtime.describe",
+    "session.resume",
+    "runtime.describe",
+    "runtime.describe",
+    "prompt.submit",
+    "runtime.describe"
+  ]
+}

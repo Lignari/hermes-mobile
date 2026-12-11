@@ -1,0 +1,76 @@
+{
+  "provenance": {
+    "kind": "existing-bridge-owner-fixture-through-production-codec",
+    "native_core_end_to_end": false,
+    "source": "synthetic/source/bridge/tests/test_mobile_view.py",
+    "source_sha256": "41d2ef76b998f83b15f18c722adccf925bfc3919619625be9ddb6ad46371dd8e",
+    "codec_sha256": "f19250eded19e0ad06f00abc9811e5d1f51b31a52d3ecf726368cd360856cc92"
+  },
+  "page": {
+    "schema_version": 1,
+    "available": true,
+    "session_id": "literal:ś session",
+    "owner": {
+      "instance_id": "fixture-owner",
+      "profile_id": "opaque-default",
+      "authority_epoch": 7
+    },
+    "coverage": "owner-passive-display-window-v1",
+    "authoritative_display": true,
+    "atomic": false,
+    "messages": [
+      {
+        "row_id": 1,
+        "role": "assistant",
+        "text": "canonical\nbody",
+        "display_metadata": {
+          "producer": "canonical"
+        }
+      },
+      {
+        "row_id": "1",
+        "role": "user",
+        "text": "literal"
+      }
+    ],
+    "pagination": {
+      "limit": 15,
+      "returned": 2,
+      "source_returned": 2,
+      "has_older": true,
+      "older_cursor": "opaque-next/+=ś"
+    },
+    "window": {
+      "upper_bound": "frozen-upper",
+      "history_generation": "lineage-generation",
+      "projection_version": "canonical-display-v1"
+    },
+    "raw_state": {
+      "known": false,
+      "is_empty": null
+    },
+    "execution": {
+      "state": "unknown",
+      "execution_generation": null,
+      "inflight": null
+    },
+    "stream": {
+      "replay_epoch": null,
+      "last_sequence": null
+    },
+    "profile": "default"
+  },
+  "capabilities": {
+    "supported_mobile_protocols": [
+      2
+    ],
+    "session_authority": true,
+    "instance_id": "fixture-owner",
+    "profile_id": "opaque-default",
+    "authority_epoch": 7,
+    "mobile_view_available": true,
+    "mobile_channel_gates": {
+      "history": true
+    }
+  }
+}

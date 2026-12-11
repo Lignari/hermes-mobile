@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a bug in Hermes Mobile (PC Bridge, Android app, installer, voice, or OTA)
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** NEVER paste private tokens, `.private/` contents, `desktop/desktop-app.json`, real `*.ts.net` hostnames, private IP addresses, or chat transcripts.
+        Use the built-in redacted diagnostic copy buttons (**PC Wizard → Repair Tool → Copy report** / `.\setup.ps1 repair` and **Android → Settings → Developer Options → Copy redacted diagnostic report**).
+        For security vulnerabilities, please follow `SECURITY.md` instead of opening a public issue.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - PC Bridge
+        - Android App
+        - Installer / GUI Wizard
+        - Voice (STT / TTS)
+        - Tailscale / Pairing
+        - OTA Updates
+        - Documentation
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Hermes Mobile version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (Windows / Hermes Desktop / Android)
+      placeholder: "Windows 11 24H2, Hermes Desktop (stock), Android 15"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened & steps to reproduce
+      description: Describe the expected behavior, what actually happened, and the exact steps to reproduce.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostic report (optional, recommended)
+      description: Paste the sanitized output from PC Repair Tool ("Copy report") or Android Settings ("Copy redacted diagnostic report"). Double-check no private hostnames, IPs, paths, or tokens remain.
+      render: markdown
+    validations:
+      required: false

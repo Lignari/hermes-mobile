@@ -1,0 +1,169 @@
+{
+  "synthetic_native_owner": true,
+  "google_called": false,
+  "fcm_wire": "{\"message\":{\"token\":\"synthetic-target-token\",\"data\":{\"version\":\"1\",\"type\":\"approval.request\",\"ref\":\"5862fcbb3303e94d4f4e16b5605ff10847e6627fa4e5ffd09105945d337c8968\"},\"android\":{\"priority\":\"HIGH\",\"ttl\":\"900s\"}}}",
+  "hint_wire": "{\"version\":1,\"type\":\"approval.request\",\"ref\":\"5862fcbb3303e94d4f4e16b5605ff10847e6627fa4e5ffd09105945d337c8968\"}",
+  "exact_body": "{\"session_id\":\"synthetic-session\",\"prompt_id\":\"synthetic-approval\",\"execution_generation\":7,\"notification_ref\":\"5862fcbb3303e94d4f4e16b5605ff10847e6627fa4e5ffd09105945d337c8968\",\"request\":{\"prompt_id\":\"synthetic-approval\",\"execution_generation\":7,\"kind\":\"approval\",\"description\":\"SYNTHETIC CURRENT REQUEST\",\"command\":\"synthetic-command\",\"choices\":[\"once\",\"deny\"]},\"resolved\":false,\"snapshot\":{\"session_id\":\"synthetic-session\",\"title\":null,\"cwd\":null,\"messages\":[],\"pending\":[{\"prompt_id\":\"synthetic-approval\",\"execution_generation\":7,\"kind\":\"approval\",\"description\":\"SYNTHETIC CURRENT REQUEST\",\"command\":\"synthetic-command\",\"choices\":[\"once\",\"deny\"]}],\"state\":\"unknown\",\"execution_generation\":7,\"pending_admissions\":[],\"raw_message_count\":0,\"raw_pending_admission_count\":0,\"authority_epoch\":9,\"revision\":null,\"history_coverage\":{\"coverage\":\"canonical-resume-snapshot\",\"atomic\":false,\"complete\":null},\"history_complete\":null,\"history_has_more\":null,\"history_archive_truncated\":false}}",
+  "decision_body": "{\"prompt_id\":\"synthetic-approval\",\"status\":\"resolved\"}",
+  "decision_post": "{\"session_id\":\"synthetic-session\",\"execution_generation\":7,\"choice\":\"once\"}",
+  "capabilities_body": "{\"configured\":true,\"connected\":true,\"session_authority\":true,\"profile\":\"default\",\"profile_id\":\"synthetic-profile\",\"instance_id\":\"synthetic-instance\",\"authority_epoch\":9,\"canonical_capabilities\":[\"durable-admission-v1\",\"mobile-view-page-v1\"],\"attachments\":false,\"secret_response\":false,\"clarify_response\":false,\"image_attachments\":false,\"files\":false,\"max_image_attachments\":0,\"supported_attachment_mime_types\":[],\"max_image_attachment_bytes\":0,\"mobile_channel_gates\":{\"appearance\":false,\"branch\":false,\"cancel\":false,\"clarify\":false,\"documents\":false,\"export\":false,\"history\":true,\"inventory\":false,\"layout\":false,\"metadata\":false,\"presentation\":false,\"projects\":false,\"workspace\":false},\"mobile_metadata_read_available\":false,\"mobile_presentation_available\":false,\"mobile_layout_available\":false,\"mobile_unread_readback_available\":false,\"mobile_clarify_response_available\":false,\"mobile_inventory_available\":false,\"mobile_history_available\":false,\"sessions_pagination_available\":false,\"history_pagination_available\":false,\"mobile_view_available\":true,\"document_admission\":false,\"pdf_attachments\":false,\"mobile_document_admission_available\":false,\"max_document_attachments\":0,\"max_document_bytes\":0,\"queued_admission_cancel\":false,\"mobile_cancel_available\":false,\"mobile_device_id\":\"757d1969-2c61-46e3-83dc-0dc313a8d62d\",\"mobile_protocol\":2,\"supported_mobile_protocols\":[1,2],\"mobile_protocol_min\":1,\"mobile_protocol_max\":2,\"legacy_transcript_protocol\":1,\"canonical_transcript_protocols\":[2],\"reply_context\":true,\"reply_context_mode\":\"validated-visible-canonical-quote\",\"artifact_range\":true,\"artifact_resume_validator\":\"strong-etag-sha256\",\"artifact_resume_requires_if_range\":true,\"project_management\":false,\"session_branch\":false,\"session_workspace\":false,\"session_export\":false,\"session_layout\":false,\"session_appearance\":false,\"durable_create_request_id\":true,\"mark_read\":false,\"clarify_answer_type\":\"string\",\"sessions\":true,\"submissions\":true,\"decisions\":true,\"permissions_verified\":false,\"capability_semantics\":\"implemented_protocol_methods_not_acl\",\"correlated_receipts\":true,\"push_configured\":true,\"mobile_signals_version\":1,\"mobile_signals_available\":true,\"push_events_available\":true,\"published_outputs\":false,\"supported_published_mime_types\":[\"application/pdf\",\"application/zip\",\"audio/mp4\",\"audio/mpeg\",\"audio/ogg\",\"audio/wav\",\"image/jpeg\",\"image/png\",\"text/plain\",\"video/mp4\",\"video/webm\"],\"upload_staging\":true,\"upload_resume_version\":1,\"streaming\":false,\"audio\":false,\"local_voice_v1\":{\"available\":false,\"unavailable_reason\":\"Nie potwierdzono lokalnego silnika i bie\u017c\u0105cej authority sesji.\"},\"local_voice_stt\":false,\"local_voice_tts\":false,\"voice_max_audio_bytes\":12582912,\"voice_max_duration_seconds\":120,\"speech_max_characters\":2000,\"voice_review_required\":true,\"speech_autoplay\":false,\"staging_quota_bytes\":104857600,\"staging_quota_files\":100,\"staging_ttl_seconds\":86400,\"max_file_bytes\":10485760}",
+  "mobile_device_id": "757d1969-2c61-46e3-83dc-0dc313a8d62d",
+  "native_trace": [
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.resume",
+      "params": {
+        "session_id": "synthetic-session",
+        "display_projection": true,
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.info",
+      "params": {
+        "session_id": "synthetic-session",
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.resume",
+      "params": {
+        "session_id": "synthetic-session",
+        "display_projection": true,
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.resume",
+      "params": {
+        "session_id": "synthetic-session",
+        "display_projection": true,
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "approval.respond",
+      "params": {
+        "session_id": "synthetic-session",
+        "execution_generation": 7,
+        "prompt_id": "synthetic-approval",
+        "choice": "once",
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.info",
+      "params": {
+        "session_id": "synthetic-session",
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.resume",
+      "params": {
+        "session_id": "synthetic-session",
+        "display_projection": true,
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    },
+    {
+      "method": "session.list",
+      "params": {
+        "scope": "stored",
+        "limit": 1,
+        "profile": "default"
+      }
+    },
+    {
+      "method": "runtime.describe",
+      "params": {}
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="operations_count">
+        <item quantity="one">%1$d operation performed on the computer</item>
+        <item quantity="other">%1$d operations performed on the computer</item>
+    </plurals>
+    <plurals name="pending_decisions_count">
+        <item quantity="one">Needs decision (%1$d)</item>
+        <item quantity="other">Needs decisions (%1$d)</item>
+    </plurals>
+    <plurals name="conversations_count">
+        <item quantity="one">%1$d conversation</item>
+        <item quantity="other">%1$d conversations</item>
+    </plurals>
+</resources>

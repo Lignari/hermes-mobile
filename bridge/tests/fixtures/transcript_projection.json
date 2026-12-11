@@ -1,0 +1,378 @@
+[
+  {
+    "name": "canonical-text-beats-raw",
+    "raw": {
+      "row_id": 1,
+      "role": "user",
+      "content": "raw scaffold",
+      "text": "/skill example"
+    },
+    "bridge": {
+      "id": 1,
+      "role": "user",
+      "text": "/skill example"
+    },
+    "ui": {
+      "role": "user",
+      "text": "/skill example",
+      "operation": false,
+      "speakable": false
+    }
+  },
+  {
+    "name": "null-content",
+    "raw": {
+      "row_id": 2,
+      "role": "assistant",
+      "content": null,
+      "text": "Widoczna odpowiedź 🙂"
+    },
+    "bridge": {
+      "id": 2,
+      "role": "assistant",
+      "text": "Widoczna odpowiedź 🙂"
+    },
+    "ui": {
+      "role": "assistant",
+      "text": "Widoczna odpowiedź 🙂",
+      "operation": false,
+      "speakable": true
+    }
+  },
+  {
+    "name": "explicit-display",
+    "raw": {
+      "row_id": 3,
+      "role": "assistant",
+      "display_content": "Visible",
+      "text": "old",
+      "content": "raw",
+      "reasoning": "PRIVATE"
+    },
+    "bridge": {
+      "id": 3,
+      "role": "assistant",
+      "text": "Visible"
+    },
+    "ui": {
+      "role": "assistant",
+      "text": "Visible",
+      "operation": false,
+      "speakable": true
+    }
+  },
+  {
+    "name": "explicit-empty-display",
+    "raw": {
+      "row_id": 4,
+      "role": "assistant",
+      "display_content": "",
+      "text": "not visible"
+    },
+    "bridge": {
+      "id": 4,
+      "role": "assistant",
+      "text": ""
+    },
+    "ui": null
+  },
+  {
+    "name": "typed-blocks-only",
+    "raw": {
+      "row_id": 5,
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hello "
+        },
+        {
+          "type": "reasoning",
+          "text": "PRIVATE"
+        },
+        {
+          "type": "output_text",
+          "text": "world"
+        },
+        {
+          "type": "image_url",
+          "image_url": "PRIVATE"
+        },
+        {
+          "is_image": false,
+          "text": "NOT TYPED"
+        }
+      ]
+    },
+    "bridge": {
+      "id": 5,
+      "role": "assistant",
+      "text": "Hello world"
+    },
+    "ui": {
+      "role": "assistant",
+      "text": "Hello world",
+      "operation": false,
+      "speakable": true
+    }
+  },
+  {
+    "name": "hidden-lineage",
+    "raw": {
+      "row_id": 6,
+      "role": "user",
+      "text": "PRIVATE scaffolding",
+      "display_kind": "hidden"
+    },
+    "bridge": {
+      "id": 6,
+      "role": "user",
+      "text": "",
+      "display_kind": "hidden",
+      "hidden": true
+    },
+    "ui": null
+  },
+  {
+    "name": "model-only-object",
+    "raw": {
+      "row_id": 7,
+      "role": "user",
+      "text": "PRIVATE merge",
+      "display_metadata": {
+        "model_only": true,
+        "secret": "PRIVATE"
+      }
+    },
+    "bridge": {
+      "id": 7,
+      "role": "user",
+      "text": "",
+      "hidden": true,
+      "display_metadata": {
+        "model_only": true
+      }
+    },
+    "ui": null
+  },
+  {
+    "name": "model-only-legacy-metadata",
+    "raw": {
+      "row_id": 8,
+      "role": "assistant",
+      "text": "PRIVATE merge",
+      "display_metadata": "{\"model_only\":true}"
+    },
+    "bridge": {
+      "id": 8,
+      "role": "assistant",
+      "text": "",
+      "hidden": true,
+      "display_metadata": {
+        "model_only": true
+      }
+    },
+    "ui": null
+  },
+  {
+    "name": "tool-no-raw",
+    "raw": {
+      "row_id": 9,
+      "role": "tool",
+      "content": {
+        "secret": "PRIVATE"
+      },
+      "text": "PRIVATE",
+      "args": {
+        "secret": "PRIVATE"
+      }
+    },
+    "bridge": {
+      "id": 9,
+      "role": "tool",
+      "text": ""
+    },
+    "ui": {
+      "role": "tool",
+      "text": "Operacja na komputerze",
+      "operation": true,
+      "speakable": false
+    }
+  },
+  {
+    "name": "machine-not-user-bubble",
+    "raw": {
+      "row_id": 10,
+      "role": "user",
+      "display_kind": "auto_continue",
+      "text": "PRIVATE wrapper"
+    },
+    "bridge": {
+      "id": 10,
+      "role": "user",
+      "text": "resumed interrupted turn",
+      "display_kind": "auto_continue"
+    },
+    "ui": {
+      "role": "system",
+      "text": "Wznowiono przerwane zadanie.",
+      "operation": true,
+      "speakable": false
+    }
+  },
+  {
+    "name": "json-and-path-preserved",
+    "raw": {
+      "row_id": 11,
+      "role": "assistant",
+      "text": "```json\n{\"path\":\"C:\\\\work\\\\file\",\"is_image\":false}\n```"
+    },
+    "bridge": {
+      "id": 11,
+      "role": "assistant",
+      "text": "```json\n{\"path\":\"C:\\\\work\\\\file\",\"is_image\":false}\n```"
+    },
+    "ui": {
+      "role": "assistant",
+      "text": "```json\n{\"path\":\"C:\\\\work\\\\file\",\"is_image\":false}\n```",
+      "operation": false,
+      "speakable": true
+    }
+  },
+  {
+    "name": "reasoning-not-promoted",
+    "raw": {
+      "row_id": 12,
+      "role": "assistant",
+      "reasoning": "PRIVATE",
+      "content": [
+        {
+          "type": "analysis",
+          "text": "PRIVATE"
+        }
+      ]
+    },
+    "bridge": {
+      "id": 12,
+      "role": "assistant",
+      "text": ""
+    },
+    "ui": null
+  },
+  {
+    "name": "untyped-object-not-jsonified",
+    "raw": {
+      "row_id": 13,
+      "role": "assistant",
+      "content": {
+        "is_image": false,
+        "text": "PRIVATE"
+      }
+    },
+    "bridge": {
+      "id": 13,
+      "role": "assistant",
+      "text": ""
+    },
+    "ui": null
+  },
+  {
+    "name": "metadata-not-prose",
+    "raw": {
+      "row_id": 14,
+      "role": "assistant",
+      "text": "{\"model_only\":true}",
+      "display_metadata": "invalid"
+    },
+    "bridge": {
+      "id": 14,
+      "role": "assistant",
+      "text": "{\"model_only\":true}"
+    },
+    "ui": {
+      "role": "assistant",
+      "text": "{\"model_only\":true}",
+      "operation": false,
+      "speakable": true
+    }
+  },
+  {
+    "name": "failed-turn-not-raw-error",
+    "raw": {
+      "row_id": 15,
+      "role": "assistant",
+      "display_kind": "failed_turn",
+      "text": "PRIVATE error",
+      "display_metadata": {
+        "error": "PRIVATE"
+      }
+    },
+    "bridge": {
+      "id": 15,
+      "role": "assistant",
+      "text": "turn failed",
+      "display_kind": "failed_turn"
+    },
+    "ui": {
+      "role": "system",
+      "text": "Wykonanie zadania zakończyło się błędem.",
+      "operation": true,
+      "speakable": false
+    }
+  },
+  {
+    "name": "notice-safe-display-text",
+    "raw": {
+      "row_id": 16,
+      "role": "user",
+      "display_kind": "process_complete",
+      "text": "PRIVATE wrapper",
+      "display_metadata": {
+        "display_text": "Job finished",
+        "secret": "PRIVATE"
+      }
+    },
+    "bridge": {
+      "id": 16,
+      "role": "user",
+      "text": "Job finished",
+      "display_kind": "process_complete",
+      "display_metadata": {
+        "display_text": "Job finished"
+      }
+    },
+    "ui": {
+      "role": "system",
+      "text": "Job finished",
+      "operation": true,
+      "speakable": false
+    }
+  },
+  {
+    "name": "notice-safe-count",
+    "raw": {
+      "row_id": 17,
+      "role": "user",
+      "display_kind": "async_delegation_complete",
+      "text": "PRIVATE wrapper",
+      "display_metadata": {
+        "task_count": 2
+      }
+    },
+    "bridge": {
+      "id": 17,
+      "role": "user",
+      "text": "2 background agents finished",
+      "display_kind": "async_delegation_complete",
+      "display_metadata": {
+        "task_count": 2
+      }
+    },
+    "ui": {
+      "role": "system",
+      "text": "Zakończono pracę w tle. Liczba zadań: 2.",
+      "operation": true,
+      "speakable": false
+    }
+  }
+]

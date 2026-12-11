@@ -1,0 +1,649 @@
+[
+  {
+    "method": "GET",
+    "target": "/mobile/v1/capabilities",
+    "headers": {},
+    "status": 200,
+    "cache_control": null,
+    "body": {
+      "configured": true,
+      "connected": true,
+      "session_authority": true,
+      "profile": "default",
+      "profile_id": "fixture-default-home",
+      "instance_id": "fixture-pc",
+      "authority_epoch": 8,
+      "canonical_capabilities": [
+        "durable-admission-v1",
+        "mobile-view-page-v1"
+      ],
+      "attachments": false,
+      "secret_response": false,
+      "clarify_response": false,
+      "image_attachments": false,
+      "files": false,
+      "max_image_attachments": 0,
+      "supported_attachment_mime_types": [],
+      "max_image_attachment_bytes": 0,
+      "mobile_channel_gates": {
+        "appearance": false,
+        "branch": false,
+        "cancel": false,
+        "clarify": false,
+        "documents": false,
+        "export": false,
+        "history": true,
+        "inventory": true,
+        "layout": true,
+        "metadata": false,
+        "presentation": false,
+        "projects": false,
+        "workspace": false
+      },
+      "mobile_metadata_read_available": false,
+      "mobile_presentation_available": false,
+      "mobile_layout_available": true,
+      "mobile_unread_readback_available": false,
+      "mobile_clarify_response_available": false,
+      "mobile_inventory_available": false,
+      "mobile_history_available": false,
+      "sessions_pagination_available": false,
+      "history_pagination_available": false,
+      "mobile_view_available": true,
+      "document_admission": false,
+      "pdf_attachments": false,
+      "mobile_document_admission_available": false,
+      "max_document_attachments": 0,
+      "max_document_bytes": 0,
+      "queued_admission_cancel": false,
+      "mobile_cancel_available": false,
+      "mobile_device_id": "525bf8ed-65c1-452c-b5ef-4587f93fd7d0",
+      "mobile_device_profile": "default",
+      "mobile_protocol": 2,
+      "supported_mobile_protocols": [
+        1,
+        2
+      ],
+      "mobile_protocol_min": 1,
+      "mobile_protocol_max": 2,
+      "legacy_transcript_protocol": 1,
+      "canonical_transcript_protocols": [
+        2
+      ],
+      "reply_context": true,
+      "reply_context_mode": "validated-visible-canonical-quote",
+      "artifact_range": true,
+      "artifact_resume_validator": "strong-etag-sha256",
+      "artifact_resume_requires_if_range": true,
+      "project_management": false,
+      "session_branch": false,
+      "session_workspace": false,
+      "session_export": false,
+      "session_layout": true,
+      "session_appearance": false,
+      "durable_create_request_id": true,
+      "mark_read": false,
+      "clarify_answer_type": "string",
+      "sessions": true,
+      "submissions": true,
+      "decisions": true,
+      "permissions_verified": false,
+      "capability_semantics": "implemented_protocol_methods_not_acl",
+      "correlated_receipts": true,
+      "push_configured": false,
+      "mobile_signals_version": 1,
+      "mobile_signals_available": false,
+      "push_events_available": false,
+      "published_outputs": false,
+      "supported_published_mime_types": [
+        "application/pdf",
+        "application/zip",
+        "audio/mp4",
+        "audio/mpeg",
+        "audio/ogg",
+        "audio/wav",
+        "image/jpeg",
+        "image/png",
+        "text/plain",
+        "video/mp4",
+        "video/webm"
+      ],
+      "upload_staging": true,
+      "streaming": false,
+      "audio": false,
+      "local_voice_v1": {
+        "available": false,
+        "unavailable_reason": "Nie potwierdzono lokalnego silnika i bieżącej authority sesji."
+      },
+      "local_voice_stt": false,
+      "local_voice_tts": false,
+      "voice_max_audio_bytes": 12582912,
+      "voice_max_duration_seconds": 120,
+      "speech_max_characters": 2000,
+      "voice_review_required": true,
+      "speech_autoplay": false,
+      "staging_quota_bytes": 104857600,
+      "staging_quota_files": 100,
+      "staging_ttl_seconds": 86400,
+      "max_file_bytes": 10485760
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/capabilities",
+    "headers": {},
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "configured": true,
+      "connected": true,
+      "session_authority": true,
+      "profile": "default",
+      "profile_id": "fixture-default-home",
+      "instance_id": "fixture-pc",
+      "authority_epoch": 8,
+      "canonical_capabilities": [
+        "durable-admission-v1",
+        "mobile-view-page-v1"
+      ],
+      "attachments": false,
+      "secret_response": false,
+      "clarify_response": false,
+      "image_attachments": false,
+      "files": false,
+      "max_image_attachments": 0,
+      "supported_attachment_mime_types": [],
+      "max_image_attachment_bytes": 0,
+      "mobile_channel_gates": {
+        "appearance": false,
+        "branch": false,
+        "cancel": false,
+        "clarify": false,
+        "documents": false,
+        "export": false,
+        "history": true,
+        "inventory": true,
+        "layout": true,
+        "metadata": false,
+        "presentation": false,
+        "projects": false,
+        "workspace": false
+      },
+      "mobile_metadata_read_available": false,
+      "mobile_presentation_available": false,
+      "mobile_layout_available": true,
+      "mobile_unread_readback_available": false,
+      "mobile_clarify_response_available": false,
+      "mobile_inventory_available": false,
+      "mobile_history_available": false,
+      "sessions_pagination_available": false,
+      "history_pagination_available": false,
+      "mobile_view_available": true,
+      "document_admission": false,
+      "pdf_attachments": false,
+      "mobile_document_admission_available": false,
+      "max_document_attachments": 0,
+      "max_document_bytes": 0,
+      "queued_admission_cancel": false,
+      "mobile_cancel_available": false,
+      "local_profiles_v1": true,
+      "mobile_device_id": "525bf8ed-65c1-452c-b5ef-4587f93fd7d0",
+      "mobile_device_profile": "default",
+      "mobile_protocol": 2,
+      "supported_mobile_protocols": [
+        1,
+        2
+      ],
+      "mobile_protocol_min": 1,
+      "mobile_protocol_max": 2,
+      "legacy_transcript_protocol": 1,
+      "canonical_transcript_protocols": [
+        2
+      ],
+      "reply_context": true,
+      "reply_context_mode": "validated-visible-canonical-quote",
+      "artifact_range": true,
+      "artifact_resume_validator": "strong-etag-sha256",
+      "artifact_resume_requires_if_range": true,
+      "project_management": false,
+      "session_branch": false,
+      "session_workspace": false,
+      "session_export": false,
+      "session_layout": true,
+      "session_appearance": false,
+      "durable_create_request_id": true,
+      "mark_read": false,
+      "clarify_answer_type": "string",
+      "sessions": true,
+      "submissions": true,
+      "decisions": true,
+      "permissions_verified": false,
+      "capability_semantics": "implemented_protocol_methods_not_acl",
+      "correlated_receipts": true,
+      "push_configured": false,
+      "mobile_signals_version": 1,
+      "mobile_signals_available": false,
+      "push_events_available": false,
+      "published_outputs": false,
+      "supported_published_mime_types": [
+        "application/pdf",
+        "application/zip",
+        "audio/mp4",
+        "audio/mpeg",
+        "audio/ogg",
+        "audio/wav",
+        "image/jpeg",
+        "image/png",
+        "text/plain",
+        "video/mp4",
+        "video/webm"
+      ],
+      "upload_staging": true,
+      "streaming": false,
+      "audio": false,
+      "local_voice_v1": {
+        "available": false,
+        "unavailable_reason": "Nie potwierdzono lokalnego silnika i bieżącej authority sesji."
+      },
+      "local_voice_stt": false,
+      "local_voice_tts": false,
+      "voice_max_audio_bytes": 12582912,
+      "voice_max_duration_seconds": 120,
+      "speech_max_characters": 2000,
+      "voice_review_required": true,
+      "speech_autoplay": false,
+      "staging_quota_bytes": 104857600,
+      "staging_quota_files": 100,
+      "staging_ttl_seconds": 86400,
+      "max_file_bytes": 10485760
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/profiles",
+    "headers": {},
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "profiles": [
+        {
+          "profile_ref": "lp_fixture-A",
+          "label": "Profil A"
+        },
+        {
+          "profile_ref": "lp_fixture-B",
+          "label": "Profil B"
+        }
+      ]
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/profiles",
+    "headers": {},
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "profiles": [
+        {
+          "profile_ref": "lp_fixture-A",
+          "label": "Profil A"
+        },
+        {
+          "profile_ref": "lp_fixture-B",
+          "label": "Profil B"
+        },
+        {
+          "profile_ref": "lp_fixture-C",
+          "label": "Profil C"
+        }
+      ]
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/sessions",
+    "headers": {
+      "X-Hermes-Profile-Ref": "lp_fixture-A"
+    },
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "sessions": [
+        {
+          "session_id": "same-literal-session",
+          "title": "Ten sam tytuł",
+          "state": "idle"
+        }
+      ],
+      "coverage": "owner-bounded-local-profile-inventory",
+      "has_more": true,
+      "complete": false,
+      "next_cursor": null,
+      "pagination_available": false,
+      "atomic": false,
+      "presentation_available": false,
+      "order_available": false,
+      "order": null
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/sessions/same-literal-session/view?limit=15",
+    "headers": {
+      "X-Hermes-Profile-Ref": "lp_fixture-A"
+    },
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "same-literal-session",
+      "owner": {
+        "instance_id": "fixture-pc",
+        "profile_id": "home-A",
+        "authority_epoch": 8
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": "same-row",
+          "role": "user",
+          "text": "synthetic text for lp_fixture-A"
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 1,
+        "source_returned": 1,
+        "has_older": false,
+        "older_cursor": null
+      },
+      "window": {
+        "upper_bound": "u1",
+        "history_generation": "synthetic-epoch",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": true,
+        "is_empty": false
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/sessions",
+    "headers": {
+      "X-Hermes-Profile-Ref": "lp_fixture-B"
+    },
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "sessions": [
+        {
+          "session_id": "same-literal-session",
+          "title": "Ten sam tytuł",
+          "state": "idle"
+        }
+      ],
+      "coverage": "owner-bounded-local-profile-inventory",
+      "has_more": true,
+      "complete": false,
+      "next_cursor": null,
+      "pagination_available": false,
+      "atomic": false,
+      "presentation_available": false,
+      "order_available": false,
+      "order": null
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/sessions/same-literal-session/view?limit=15",
+    "headers": {
+      "X-Hermes-Profile-Ref": "lp_fixture-B"
+    },
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "same-literal-session",
+      "owner": {
+        "instance_id": "fixture-pc",
+        "profile_id": "home-B",
+        "authority_epoch": 8
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": "same-row",
+          "role": "user",
+          "text": "synthetic text for lp_fixture-B"
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 1,
+        "source_returned": 1,
+        "has_older": false,
+        "older_cursor": null
+      },
+      "window": {
+        "upper_bound": "u1",
+        "history_generation": "synthetic-epoch",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": true,
+        "is_empty": false
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/sessions",
+    "headers": {
+      "X-Hermes-Profile-Ref": "lp_fixture-A"
+    },
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "sessions": [
+        {
+          "session_id": "same-literal-session",
+          "title": "Ten sam tytuł",
+          "state": "idle"
+        }
+      ],
+      "coverage": "owner-bounded-local-profile-inventory",
+      "has_more": true,
+      "complete": false,
+      "next_cursor": null,
+      "pagination_available": false,
+      "atomic": false,
+      "presentation_available": false,
+      "order_available": false,
+      "order": null
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/sessions/same-literal-session/view?limit=15",
+    "headers": {
+      "X-Hermes-Profile-Ref": "lp_fixture-A"
+    },
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "same-literal-session",
+      "owner": {
+        "instance_id": "fixture-pc",
+        "profile_id": "home-A",
+        "authority_epoch": 8
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": "same-row",
+          "role": "user",
+          "text": "synthetic text for lp_fixture-A"
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 1,
+        "source_returned": 1,
+        "has_older": false,
+        "older_cursor": null
+      },
+      "window": {
+        "upper_bound": "u1",
+        "history_generation": "synthetic-epoch",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": true,
+        "is_empty": false
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/sessions",
+    "headers": {
+      "X-Hermes-Profile-Ref": "lp_fixture-C"
+    },
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "sessions": [
+        {
+          "session_id": "same-literal-session",
+          "title": "Ten sam tytuł",
+          "state": "idle"
+        }
+      ],
+      "coverage": "owner-bounded-local-profile-inventory",
+      "has_more": true,
+      "complete": false,
+      "next_cursor": null,
+      "pagination_available": false,
+      "atomic": false,
+      "presentation_available": false,
+      "order_available": false,
+      "order": null
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/sessions/same-literal-session/view?limit=15",
+    "headers": {
+      "X-Hermes-Profile-Ref": "lp_fixture-C"
+    },
+    "status": 200,
+    "cache_control": "no-store",
+    "body": {
+      "schema_version": 1,
+      "available": true,
+      "session_id": "same-literal-session",
+      "owner": {
+        "instance_id": "fixture-pc",
+        "profile_id": "home-C",
+        "authority_epoch": 8
+      },
+      "coverage": "owner-passive-display-window-v1",
+      "authoritative_display": true,
+      "atomic": false,
+      "messages": [
+        {
+          "row_id": "same-row",
+          "role": "user",
+          "text": "synthetic text for lp_fixture-C"
+        }
+      ],
+      "pagination": {
+        "limit": 15,
+        "returned": 1,
+        "source_returned": 1,
+        "has_older": false,
+        "older_cursor": null
+      },
+      "window": {
+        "upper_bound": "u1",
+        "history_generation": "synthetic-epoch",
+        "projection_version": "canonical-display-v1"
+      },
+      "raw_state": {
+        "known": true,
+        "is_empty": false
+      },
+      "execution": {
+        "state": "unknown",
+        "execution_generation": null,
+        "inflight": null
+      },
+      "stream": {
+        "replay_epoch": null,
+        "last_sequence": null
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/profiles",
+    "headers": {},
+    "status": 403,
+    "cache_control": "no-store",
+    "body": {
+      "detail": {
+        "code": "LOCAL_PROFILES_GRANT_REQUIRED"
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/mobile/v1/profiles",
+    "headers": {},
+    "status": 401,
+    "cache_control": "no-store",
+    "body": {
+      "detail": "unauthorized"
+    }
+  }
+]
