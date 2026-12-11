@@ -4,6 +4,14 @@
 
 Prywatna, w 100% lokalnie hostowana aplikacja towarzysząca na Androida oraz prywatny PC Bridge dla **Hermes Agent 1.0 (*The Olympus Release*)** na Windows.
 
+> **Niezależny projekt:** Hermes Mobile jest niezależnym projektem open-source i **nie jest w żaden sposób powiązany z Nous Research, ani przez nich wspierany czy oficjalnie rekomendowany**.
+
+## Pobieranie i instalacja (Windows — 1 plik)
+
+1. **[Pobierz `Hermes-Mobile-Windows-v1.0.0.zip`](https://github.com/Lignari/hermes-mobile/releases/latest/download/Hermes-Mobile-Windows-v1.0.0.zip)** *(kompletna paczka: `HermesMobileSetup.exe` + lokalny PC Bridge — nie musisz pobierać osobnego ZIP-a z kodem; wszystkie pliki wydania i sumy kontrolne są też w [GitHub Releases](https://github.com/Lignari/hermes-mobile/releases/latest))*.
+2. **Rozpakuj** do dowolnego folderu (np. `C:\HermesMobile`) i kliknij dwukrotnie **`HermesMobileSetup.exe`**.
+3. Przejdź przez 5-krokowy kreator (przełącznik języka **EN / PL / DE / ES / FR** w górnym pasku) — Krok 3 pokaże kod QR do pobrania aplikacji Android prosto na telefon.
+
 - **Zero chmury Nous / zero centralnego serwera:** bez konta Nous Portal, bez przekaźników w chmurze i bez chmurowej bazy rozmów. Twój lokalny Hermes Desktop / Gateway pozostaje jedynym właścicielem rozmów, historii, plików i zgód.
 - **Prywatny transport Tailscale HTTPS:** wyłącznie TLS 1.3 + ścisłe przypięcie certyfikatu SPKI (`sha256/...`), bez wystawiania portów do internetu. *(Tailscale koordynuje tunel WireGuard bez dostępu do treści zaszyfrowanej TLS 1.3; ruch API do modeli LLM zależy wyłącznie od dostawcy skonfigurowanego przez Ciebie w Hermesie na PC.)*
 - **Sejf Sprzętowy (`Hardware Vault`) na Androidzie:** stała brama blokady ekranu/biometrii przy wejściu i `ACTION_SCREEN_OFF`, sprzętowe klucze ECDSA P-256 w AndroidKeyStore preferujące StrongBox/TEE z weryfikacją na żywo przez `KeyInfo` w Ustawieniach (wyłącznie parowanie `td1_`), krótkotrwałe tokeny Bearer wyłącznie w RAM (zero tokenów sesji na dysku), obowiązkowy nieprzełączalny `FLAG_SECURE` oraz blokada Autofill/ContentCapture/Assist. Zwykłe profile zostają w RAM przez blokadę telefonu i czyszczą się po pełnym zamknięciu aplikacji.

@@ -4,6 +4,14 @@
 
 Aplicación complementaria nativa de Android, centrada en la privacidad y 100 % autoalojada, junto con un PC Bridge privado para **Hermes Agent 1.0 (*The Olympus Release*)** en Windows.
 
+> **Aviso de proyecto independiente:** Hermes Mobile es un proyecto open-source independiente de la comunidad y **no está afiliado, respaldado ni patrocinado por Nous Research** de ninguna manera.
+
+## Descarga e instalación (Windows — 1 archivo)
+
+1. **[Descargar `Hermes-Mobile-Windows-v1.0.0.zip`](https://github.com/Lignari/hermes-mobile/releases/latest/download/Hermes-Mobile-Windows-v1.0.0.zip)** *(paquete completo: `HermesMobileSetup.exe` + PC Bridge local — no necesitas descargar el código fuente por separado; todos los archivos y sumas de verificación también están en [GitHub Releases](https://github.com/Lignari/hermes-mobile/releases/latest))*.
+2. **Descomprime** en cualquier carpeta (p. ej. `C:\HermesMobile`) y haz doble clic en **`HermesMobileSetup.exe`**.
+3. Sigue el asistente de 5 pasos (selector de idioma **EN / PL / DE / ES / FR** arriba) — el Paso 3 muestra un código QR para instalar el APK de Android directamente en tu teléfono.
+
 - **Cero nube de Nous / cero servidor central:** Sin cuenta en Nous Portal, sin relé en la nube y sin base de datos remota de chats. Tu Hermes Desktop / Gateway local sigue siendo la única autoridad para conversaciones, historial, archivos y aprobaciones.
 - **Transporte privado Tailscale HTTPS:** Solo TLS 1.3 + fijación estricta de certificado SPKI (`sha256/...`), sin exposición pública ni apertura de puertos. *(Tailscale coordina el túnel WireGuard sin acceso al tráfico cifrado con TLS 1.3; el tráfico de API LLM depende únicamente del proveedor que configures en Hermes en tu PC.)*
 - **Hardware Vault (`Sejf Sprzętowy`) en Android:** Bloqueo biométrico/PIN permanente al entrar y con `ACTION_SCREEN_OFF`, claves de dispositivo ECDSA P-256 en AndroidKeyStore (preferencia por StrongBox/TEE con verificación en vivo `KeyInfo` en Ajustes; solo vinculación `td1_`), tokens Bearer efímeros exclusivamente en RAM (cero tokens de sesión en disco), `FLAG_SECURE` obligatorio y bloqueo de Autofill/ContentCapture/Assist. Los perfiles normales permanecen en RAM al bloquear la pantalla y se limpian al cerrar la app por completo.

@@ -4,6 +4,14 @@
 
 Privacy-first, 100% self-hosted native Android companion app and private PC Bridge for **Hermes Agent 1.0 (*The Olympus Release*)** on Windows.
 
+> **Independent Project Disclaimer:** Hermes Mobile is an independent, community-built open-source project and is **not affiliated with, endorsed by, or sponsored by Nous Research** in any way.
+
+## Download & Install (Windows — 1 File)
+
+1. **[Download `Hermes-Mobile-Windows-v1.0.0.zip`](https://github.com/Lignari/hermes-mobile/releases/latest/download/Hermes-Mobile-Windows-v1.0.0.zip)** *(all-in-one bundle: `HermesMobileSetup.exe` + local PC Bridge — no separate source ZIP needed; all release files and checksums are also on [GitHub Releases](https://github.com/Lignari/hermes-mobile/releases/latest))*.
+2. **Unzip** it to any folder (e.g. `C:\HermesMobile`) and double-click **`HermesMobileSetup.exe`**.
+3. Follow the 5-step wizard (live language switcher **EN / PL / DE / ES / FR** in the top bar) — Step 3 shows a QR code to install the Android APK directly onto your phone.
+
 - **Zero Nous cloud / zero central server:** No Nous Portal account, no cloud relay, and no cloud chat database. Your local Hermes Desktop / Gateway remains the sole authority for conversations, history, files, and approvals.
 - **Private Tailscale HTTPS transport:** TLS 1.3-only + strict SPKI certificate pinning (`sha256/...`), no public internet exposure or port forwarding. *(Tailscale coordinates the WireGuard tunnel without access to TLS 1.3-encrypted payloads; LLM API traffic depends solely on the model provider you configure in Hermes on your PC.)*
 - **Hardware Vault (`Sejf Sprzętowy`) on Android:** Permanent OS screen-lock/biometric gate on app entry and `ACTION_SCREEN_OFF`, AndroidKeyStore P-256 device keys preferring StrongBox/TEE with live `KeyInfo` verification badge in Settings (showing hardware-backed vs software-fallback status; `td1_` pairing only, legacy non-device-key invites rejected), short-lived RAM-only Bearer tokens (zero session tokens on disk), mandatory non-toggleable `FLAG_SECURE`, and Autofill/ContentCapture/Assist blocking. Normal profiles stay in RAM across phone lock and wipe on full app close.

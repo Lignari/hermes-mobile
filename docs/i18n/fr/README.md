@@ -4,6 +4,14 @@
 
 Application compagnon Android native, axée sur la confidentialité et 100 % auto-hébergée, avec passerelle PC privée pour **Hermes Agent 1.0 (*The Olympus Release*)** sous Windows.
 
+> **Projet indépendant :** Hermes Mobile est un projet open-source indépendant créé par la communauté et **n’est en aucun cas affilié à, soutenu par ou sponsorisé par Nous Research**.
+
+## Téléchargement et installation (Windows — 1 fichier)
+
+1. **[Télécharger `Hermes-Mobile-Windows-v1.0.0.zip`](https://github.com/Lignari/hermes-mobile/releases/latest/download/Hermes-Mobile-Windows-v1.0.0.zip)** *(pack tout-en-un : `HermesMobileSetup.exe` + PC Bridge local — aucun téléchargement séparé du code source requis ; tous les fichiers et sommes de contrôle sont aussi sur [GitHub Releases](https://github.com/Lignari/hermes-mobile/releases/latest))*.
+2. **Décompressez** dans le dossier de votre choix (ex. `C:\HermesMobile`) et double-cliquez sur **`HermesMobileSetup.exe`**.
+3. Suivez l’assistant en 5 étapes (sélecteur de langue **EN / PL / DE / ES / FR** en haut) — l’Étape 3 affiche un code QR pour installer l’APK Android directement sur votre téléphone.
+
 - **Zéro cloud Nous / zéro serveur central :** Aucun compte Nous Portal, aucun relais cloud et aucune base de données distante. Votre Hermes Desktop / Gateway local reste l’unique source de vérité pour vos discussions, historiques, fichiers et approbations.
 - **Transport privé Tailscale HTTPS :** TLS 1.3 uniquement + épinglage strict SPKI (`sha256/...`), aucune exposition publique ni redirection de port. *(Tailscale coordonne le tunnel WireGuard sans accès aux données chiffrées en TLS 1.3 ; le trafic API LLM dépend uniquement du fournisseur configuré dans Hermes sur votre PC.)*
 - **Hardware Vault (`Sejf Sprzętowy`) sur Android :** Verrouillage biométrique/PIN permanent à l’ouverture et sur `ACTION_SCREEN_OFF`, clés ECDSA P-256 dans AndroidKeyStore (priorité StrongBox/TEE avec badge `KeyInfo` en direct dans les Paramètres ; jumelage `td1_` uniquement), jetons Bearer éphémères exclusivement en RAM (aucun jeton de session sur disque), `FLAG_SECURE` obligatoire et blocage Autofill/ContentCapture/Assist. Les profils normaux restent en RAM pendant le verrouillage et sont effacés à la fermeture complète de l’application.

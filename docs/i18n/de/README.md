@@ -4,6 +4,14 @@
 
 Datenschutzorientierte, zu 100 % selbst gehostete native Android-Companion-App und private PC-Bridge für **Hermes Agent 1.0 (*The Olympus Release*)** unter Windows.
 
+> **Hinweis zur Unabhängigkeit:** Hermes Mobile ist ein unabhängiges Open-Source-Projekt der Community und steht **in keiner Verbindung zu Nous Research und wird von Nous Research weder unterstützt noch gesponsert**.
+
+## Download & Installation (Windows — 1 Datei)
+
+1. **[`Hermes-Mobile-Windows-v1.0.0.zip` herunterladen](https://github.com/Lignari/hermes-mobile/releases/latest/download/Hermes-Mobile-Windows-v1.0.0.zip)** *(Komplettpaket: `HermesMobileSetup.exe` + lokale PC-Bridge — kein separates Quellcode-ZIP nötig; alle Release-Dateien und Prüfsummen findest du auch unter [GitHub Releases](https://github.com/Lignari/hermes-mobile/releases/latest))*.
+2. **Entpacken** (z. B. nach `C:\HermesMobile`) und **`HermesMobileSetup.exe`** per Doppelklick starten.
+3. Dem 5-Schritte-Assistenten folgen (Sprachumschalter **EN / PL / DE / ES / FR** oben) — Schritt 3 zeigt einen QR-Code zur Installation der Android-APK direkt auf deinem Smartphone.
+
 - **Keine Nous-Cloud / kein zentraler Server:** Kein Nous-Portal-Konto, kein Cloud-Relay und keine Cloud-Chatdatenbank. Dein lokales Hermes Desktop / Gateway bleibt die einzige Quelle für Unterhaltungen, Verlauf, Dateien und Freigaben.
 - **Privater Tailscale-HTTPS-Transport:** Ausschließlich TLS 1.3 + striktes SPKI-Zertifikat-Pinning (`sha256/...`), keine öffentlichen Ports oder Portweiterleitungen. *(Tailscale koordiniert den WireGuard-Tunnel ohne Zugriff auf TLS-1.3-verschlüsselte Nutzdaten; LLM-API-Verkehr hängt allein von dem Modellanbieter ab, den du in Hermes auf deinem PC konfigurierst.)*
 - **Hardware Vault (`Sejf Sprzętowy`) auf Android:** Permanente OS-Bildschirmsperre/Biometrie beim Start und bei `ACTION_SCREEN_OFF`, AndroidKeyStore-P-256-Geräteschlüssel (bevorzugt StrongBox/TEE mit Live-`KeyInfo`-Status in den Einstellungen; nur `td1_`-Kopplung), kurzlebige Bearer-Token ausschließlich im RAM (keine Sitzungstoken auf dem Datenträger), dauerhaft erzwungenes `FLAG_SECURE` sowie Autofill-/ContentCapture-/Assist-Sperre. Normale Profile bleiben über die Bildschirmsperre im RAM und werden beim vollständigen Schließen der App gelöscht.
