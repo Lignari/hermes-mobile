@@ -237,6 +237,11 @@ internal class LocalProfileReads(
         if (chat.sendError != null) state = state.copy(chat = chat.copy(sendError = null))
     }
 
+    fun reportChatError(message: String) {
+        val chat = state.chat ?: return
+        state = state.copy(chat = chat.copy(sendError = message))
+    }
+
     fun clearPushError() {
         if (state.pushPreferences.error != null) {
             state = state.copy(pushPreferences = state.pushPreferences.copy(error = null))

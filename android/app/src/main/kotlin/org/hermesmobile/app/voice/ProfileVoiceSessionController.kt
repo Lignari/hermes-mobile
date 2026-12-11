@@ -324,9 +324,9 @@ internal class ProfileVoiceSessionController(
             return localizedText(
                 pl = "Lokalny silnik głosu (VoiceStudio) nie jest skonfigurowany na PC. Ustaw voice_studio_dir w desktop/desktop-app.json lub przełącz na ElevenLabs w Ustawieniach.",
                 en = "Local voice engine (VoiceStudio) is not configured on PC. Set voice_studio_dir in desktop/desktop-app.json or switch to ElevenLabs in Settings.",
-                de = "Lokale Sprach-Engine (VoiceStudio) ist auf dem PC nicht konfiguriert.",
-                es = "El motor de voz local (VoiceStudio) no está configurado en el PC.",
-                fr = "Le moteur vocal local (VoiceStudio) n'est pas configuré sur le PC.",
+                de = "Lokale Sprach-Engine (VoiceStudio) ist auf dem PC nicht konfiguriert. Setze voice_studio_dir in desktop/desktop-app.json oder wechsle in den Einstellungen zu ElevenLabs.",
+                es = "El motor de voz local (VoiceStudio) no está configurado en el PC. Configura voice_studio_dir en desktop/desktop-app.json o cambia a ElevenLabs en Ajustes.",
+                fr = "Le moteur vocal local (VoiceStudio) n'est pas configuré sur le PC. Définissez voice_studio_dir dans desktop/desktop-app.json ou passez à ElevenLabs dans les Paramètres.",
             )
         }
         if ((vp.sttProvider == "elevenlabs" || (needTts && vp.ttsProvider == "elevenlabs")) && !vp.elevenlabsConfigured) {

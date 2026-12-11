@@ -876,7 +876,7 @@ def _check_private_dir_acl(project_root: Path) -> dict:
     owner_sid = _current_user_sid_windows()
     if not owner_sid:
         return {'present': True, 'restricted': False, 'broad_principals': [], 'error': 'USER_SID_UNAVAILABLE'}
-    allowed_sids = frozenset({owner_sid, 'S-1-5-18', 'S-1-5-32-544'})
+    allowed_sids = frozenset({owner_sid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4'})
     targets: list[Path] = [priv]
     walk_errors: list[str] = []
 

@@ -521,7 +521,10 @@ class MainActivity : ComponentActivity() {
             onRequestMicPermission = { micPermission.launch(Manifest.permission.RECORD_AUDIO) },
             onRequestNotificationPermission = ::requestNotifications,
             onBackgroundKeepAliveChanged = { app.repository.setLiveVoiceBackgroundActive(it) },
-            onError = { app.repository.reportError(it) },
+            onError = {
+                app.repository.reportError(it)
+                app.repository.profileReads.reportChatError(it)
+            },
             isSealedActive = { app.repository.profileReads.state.chat?.key?.profileRef in privateProfiles },
         )
         val onLocked: () -> Unit = {
