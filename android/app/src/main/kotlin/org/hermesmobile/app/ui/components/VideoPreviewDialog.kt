@@ -250,17 +250,25 @@ internal fun VideoPreviewDialog(
                                             created = mp
                                             mp.setDisplay(holder)
                                             mp.setDataSource(ByteArrayMediaDataSource(ramBytes))
-                                            mp.setOnPreparedListener {
-                                                it.isLooping = false
-                                                it.start()
-                                                ramPlaying = true
+                                            mp.setOnPreparedListener { prepared ->
+                                                if (ramPlayerRef === prepared) {
+                                                    runCatching {
+                                                        prepared.isLooping = false
+                                                        prepared.start()
+                                                        ramPlaying = true
+                                                    }.onFailure {
+                                                        playbackError = videoErrorText
+                                                    }
+                                                } else {
+                                                    runCatching { prepared.release() }
+                                                }
                                             }
                                             mp.setOnErrorListener { _, _, _ ->
                                                 playbackError = videoErrorText
                                                 true
                                             }
-                                            mp.prepareAsync()
                                             ramPlayerRef = mp
+                                            mp.prepareAsync()
                                         }.onFailure {
                                             runCatching { created?.release() }
                                             ramPlayerRef = null

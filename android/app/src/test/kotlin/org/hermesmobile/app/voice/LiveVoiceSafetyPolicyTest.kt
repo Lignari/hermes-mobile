@@ -61,6 +61,7 @@ class LiveVoiceSafetyPolicyTest {
     @Test fun liveVoiceChatBarShowsCloudBadgeLocalVadFgsToggleAndBluetoothPauseReason() {
         var fgsToggled = 0
         var pauseToggled = 0
+        var vadToggled = 0
         controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent {
             org.hermesmobile.app.ui.ProvideAppLanguage(org.hermesmobile.app.ui.AppLanguage.PL) {
@@ -79,6 +80,7 @@ class LiveVoiceSafetyPolicyTest {
                     pauseReason = "Rozłączono słuchawki Bluetooth — wstrzymano sesję głosową, aby nie przełączyć na głośnik.",
                     onToggleBackgroundFgs = { fgsToggled++ },
                     onTogglePause = { pauseToggled++ },
+                    onToggleLocalVad = { vadToggled++ },
                 )
             }
             }
@@ -87,10 +89,53 @@ class LiveVoiceSafetyPolicyTest {
         compose.onNodeWithText("ElevenLabs (chmura) • VAD lokalny (~1,5 s)").assertIsDisplayed()
         compose.onNodeWithTag("LiveVoicePauseReason").assertIsDisplayed()
         compose.onNodeWithTag("LiveVoiceFgsToggle").performClick()
+        compose.onNodeWithTag("LiveVoiceVadToggle").performClick()
         compose.onNodeWithTag("LiveVoicePauseResume").performClick()
         compose.runOnIdle {
             assertTrue(fgsToggled == 1)
+            assertTrue(vadToggled == 1)
             assertTrue(pauseToggled == 1)
         }
+    }
+
+    @Test fun floatingOverlayPolicyEnforcesMinimizedUnlockedNonSealedActiveAndPermission() {
+        // Shown ONLY when minimized + unlocked + non-Sealed + active + overlay permission granted
+        assertTrue(
+            VoiceFloatingOverlayPolicy.shouldShowOverlay(
+                isAppInBackground = true,
+                isScreenLocked = false,
+                isSealedProfile = false,
+                phase = LiveVoicePhase.LISTENING,
+                hasOverlayPermission = true,
+            ),
+        )
+        assertTrue(
+            VoiceFloatingOverlayPolicy.shouldShowOverlay(
+                isAppInBackground = true,
+                isScreenLocked = false,
+                isSealedProfile = false,
+                phase = LiveVoicePhase.PAUSED,
+                hasOverlayPermission = true,
+            ),
+        )
+        // Never in foreground
+        assertFalse(VoiceFloatingOverlayPolicy.shouldShowOverlay(false, false, false, LiveVoicePhase.LISTENING, true))
+        // Never on locked screen
+        assertFalse(VoiceFloatingOverlayPolicy.shouldShowOverlay(true, true, false, LiveVoicePhase.LISTENING, true))
+        // Never on Sealed profile
+        assertFalse(VoiceFloatingOverlayPolicy.shouldShowOverlay(true, false, true, LiveVoicePhase.LISTENING, true))
+        // Never when IDLE
+        assertFalse(VoiceFloatingOverlayPolicy.shouldShowOverlay(true, false, false, LiveVoicePhase.IDLE, true))
+        // Never without SYSTEM_ALERT_WINDOW permission
+        assertFalse(VoiceFloatingOverlayPolicy.shouldShowOverlay(true, false, false, LiveVoicePhase.LISTENING, false))
+    }
+
+    @Test fun continuousMicFgsStaysHeldAcrossActiveLiveVoicePhases() {
+        assertTrue(VoiceFloatingOverlayPolicy.shouldIncludeMicInFgs(LiveVoicePhase.LISTENING))
+        assertTrue(VoiceFloatingOverlayPolicy.shouldIncludeMicInFgs(LiveVoicePhase.TRANSCRIBING))
+        assertTrue(VoiceFloatingOverlayPolicy.shouldIncludeMicInFgs(LiveVoicePhase.THINKING))
+        assertTrue(VoiceFloatingOverlayPolicy.shouldIncludeMicInFgs(LiveVoicePhase.SPEAKING))
+        assertFalse(VoiceFloatingOverlayPolicy.shouldIncludeMicInFgs(LiveVoicePhase.PAUSED))
+        assertFalse(VoiceFloatingOverlayPolicy.shouldIncludeMicInFgs(LiveVoicePhase.IDLE))
     }
 }

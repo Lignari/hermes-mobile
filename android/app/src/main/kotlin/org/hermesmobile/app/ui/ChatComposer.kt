@@ -1,5 +1,6 @@
 package org.hermesmobile.app.ui
 
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -18,6 +19,7 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardHide
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,6 +31,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -42,19 +50,26 @@ import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.NativeClipboard
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PlatformImeOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import org.hermesmobile.app.R
 
 /** No-op TextToolbar that disables system Copy/Cut/Share context actions in Sealed profiles. */
@@ -155,7 +170,9 @@ internal fun ChatComposer(draft: String, onDraftChange: (String) -> Unit, enable
     }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val isWide = LocalConfiguration.current.screenWidthDp >= 840
     var focused by remember(editor) { mutableStateOf(false) }
+    var expandedEditorOpen by remember(editor) { mutableStateOf(false) }
     var restoreViewport by remember(editor) { mutableStateOf(false) }
     val nativeFocus = remember { ComposerNativeFocus() }
     val rememberNativeSelection = remember(editor, nativeFocus) {
@@ -219,9 +236,19 @@ internal fun ChatComposer(draft: String, onDraftChange: (String) -> Unit, enable
                     state = editor.textFieldState,
                     enabled = editEnabled,
                     inputTransformation = rememberNativeSelection,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 128.dp)
+                    modifier = Modifier.fillMaxWidth().heightIn(max = if (isWide) 220.dp else 156.dp)
                         .padding(horizontal = 3.dp, vertical = 10.dp)
                         .focusRequester(editorFocus)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.isCtrlPressed &&
+                                (event.key == Key.Enter || event.key == Key.NumPadEnter)
+                            ) {
+                                if (enabled) submit()
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .onFocusChanged {
                             if (focused != it.isFocused) {
                                 if (it.isFocused) {
@@ -246,7 +273,9 @@ internal fun ChatComposer(draft: String, onDraftChange: (String) -> Unit, enable
                     // MultiLine(1, 1), NOT SingleLine: retain all newlines and the
                     // full native EditableText/SetText semantics while reading.
                     lineLimits = TextFieldLineLimits.MultiLine(
-                        minHeightInLines = 1, maxHeightInLines = if (focused) 3 else 1),
+                        minHeightInLines = 1,
+                        maxHeightInLines = if (focused) (if (isWide) 7 else 5) else 1,
+                    ),
                     scrollState = if (focused) editor.scrollState else readingScroll,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
@@ -276,6 +305,17 @@ internal fun ChatComposer(draft: String, onDraftChange: (String) -> Unit, enable
                 }
             }
             // Audit fix (UI_DESIGN_SYSTEM §6): only occupy space for KeyboardHide when the editor is focused.
+            val expandEditorDesc = tr(R.string.composer_expand_desc)
+            if (editEnabled && (focused || editor.text.length > 80 || editor.text.contains('\n'))) {
+                IconButton(
+                    onClick = { expandedEditorOpen = true },
+                    modifier = Modifier.size(44.dp).testTag("ExpandComposerButton").semantics {
+                        contentDescription = expandEditorDesc
+                    },
+                ) {
+                    Icon(Icons.Default.OpenInFull, expandEditorDesc, Modifier.size(18.dp))
+                }
+            }
             if (focused) {
                 IconButton(
                     onClick = { dismiss() },
@@ -325,6 +365,129 @@ internal fun ChatComposer(draft: String, onDraftChange: (String) -> Unit, enable
                     contentColor = MaterialTheme.colorScheme.surface)) {
                 if (microphone) ReferenceIcon("mic", resolvedMicLabel, Modifier.size(20.dp))
                 else ReferenceIcon("send", sendDesc, Modifier.size(20.dp))
+            }
+        }
+    }
+    if (expandedEditorOpen) {
+        Dialog(
+            onDismissRequest = { expandedEditorOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            val dialogView = LocalView.current
+            SideEffect {
+                (dialogView.parent as? DialogWindowProvider)?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(16.dp)
+                    .testTag("ExpandedComposerDialog"),
+                shape = RoundedCornerShape(18.dp),
+                tonalElevation = 4.dp,
+            ) {
+                Column(
+                    Modifier.fillMaxSize().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(tr(R.string.composer_expanded_title), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Ctrl+Enter",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        SealedSecureTextInput(sealed = !allowCopy) {
+                            InterceptPlatformTextInput(
+                                interceptor = { request, nextHandler ->
+                                    nextHandler.startInputMethod { outAttributes ->
+                                        request.createInputConnection(outAttributes).also {
+                                            outAttributes.imeOptions =
+                                                outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                                        }
+                                    }
+                                },
+                            ) {
+                                BasicTextField(
+                                    state = editor.textFieldState,
+                                    enabled = editEnabled,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+                                    keyboardOptions = KeyboardOptions(
+                                        imeAction = ImeAction.Default,
+                                        autoCorrectEnabled = false,
+                                        platformImeOptions = PlatformImeOptions(privateImeOptions = "nm"),
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(12.dp)
+                                        .testTag("ExpandedComposerInput")
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.type == KeyEventType.KeyDown && event.isCtrlPressed &&
+                                                (event.key == Key.Enter || event.key == Key.NumPadEnter)
+                                            ) {
+                                                if (enabled) {
+                                                    expandedEditorOpen = false
+                                                    submit()
+                                                }
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        },
+                                    decorator = { input ->
+                                        Box {
+                                            if (editor.text.isEmpty()) {
+                                                Text(
+                                                    composerHint,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            input()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = { expandedEditorOpen = false },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("ExpandedComposerDone"),
+                        ) {
+                            Text(tr(R.string.composer_expanded_done))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            enabled = enabled,
+                            onClick = {
+                                expandedEditorOpen = false
+                                submit()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("ExpandedComposerSend"),
+                        ) {
+                            Text(sendDesc)
+                        }
+                    }
+                }
             }
         }
     }

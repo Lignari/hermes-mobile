@@ -23,18 +23,41 @@ def failure(status, code):
     return HTTPException(status, {'code': code})
 
 
-def read_deadline(request, *, required=False, default_timeout_s: float = 15.0):
+def default_timeout_for_request(request, *, fallback_s: float = 20.0) -> float:
+    """Route-aware server deadline so roaming uploads, compression, controls, and media downloads aren't clipped at 15s."""
+    path = getattr(getattr(request, 'url', None), 'path', '') or ''
+    method = (getattr(request, 'method', '') or 'GET').upper()
+    if (
+        path == '/mobile/v1/uploads'
+        or path in ('/mobile/v1/app-update/apk', '/mobile/v1/bootstrap-apk')
+        or path.startswith('/mobile/v1/reply-media/')
+        or path.startswith('/mobile/v1/artifacts/')
+        or (method == 'POST' and '/voice/' in path and not path.endswith('/review'))
+    ):
+        return 120.0
+    if (
+        path.endswith(('/submissions', '/compact', '/compress', '/controls', '/operations'))
+        or '/speech/' in path
+    ):
+        return 60.0
+    return fallback_s
+
+
+def read_deadline(request, *, required=False, default_timeout_s: float | None = None):
     """Start before body/auth/mutex, keep the smaller original deadline."""
     old = getattr(request.state, 'mobile_read_deadline', None)
     if old is not None:
         return old
     values = request.headers.getlist('x-hermes-mobile-read-budget-ms')
     if not values and not required:
-        request.state.mobile_read_deadline = asyncio.get_running_loop().time() + default_timeout_s
+        timeout_s = default_timeout_for_request(request) if default_timeout_s is None else float(default_timeout_s)
+        request.state.mobile_read_deadline = asyncio.get_running_loop().time() + timeout_s
         return request.state.mobile_read_deadline
     value = values[0] if values else '4900'
-    if (len(values) > 1 or re.fullmatch(r'[0-9]{1,4}', value) is None
-            or not 1 <= int(value) <= 4900):
+    max_ms = 4900 if required else 30000
+    pattern = r'[0-9]{1,4}' if required else r'[0-9]{1,5}'
+    if (len(values) > 1 or re.fullmatch(pattern, value) is None
+            or not 1 <= int(value) <= max_ms):
         raise failure(422, 'SIGNALS_REF_INVALID')
     request.state.mobile_read_deadline = asyncio.get_running_loop().time() + int(value) / 1000
     return request.state.mobile_read_deadline

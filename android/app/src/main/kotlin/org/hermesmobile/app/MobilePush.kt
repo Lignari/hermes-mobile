@@ -30,6 +30,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,7 +65,8 @@ sealed class MobilePushStatus {
     data object TokenExpired : MobilePushStatus()
     data object ChannelDenied : MobilePushStatus()
     data object HermesUnreachable : MobilePushStatus()
-    data class Reconnecting(val attempt: Int, val maxAttempts: Int) : MobilePushStatus()
+    data class Reconnecting(val attempt: Int, val maxAttempts: Int = 0) : MobilePushStatus()
+    data object WaitingForNetwork : MobilePushStatus()
     data class Custom(val text: String) : MobilePushStatus()
 
     fun format(language: AppLanguage = AppLanguageRegistry.current): String = when (this) {
@@ -155,12 +158,27 @@ sealed class MobilePushStatus {
             fr = "Hermes sur PC inaccessible — service d'arrière-plan arrêté",
             language = language,
         )
-        is Reconnecting -> localizedText(
+        is Reconnecting -> if (maxAttempts > 0) localizedText(
             pl = "Powiadomienia w tle: łączenie ponownie ($attempt/$maxAttempts)…",
             en = "Background notifications: reconnecting ($attempt/$maxAttempts)…",
             de = "Hintergrundbenachrichtigungen: erneutes Verbinden ($attempt/$maxAttempts)…",
             es = "Notificaciones en segundo plano: reconectando ($attempt/$maxAttempts)…",
             fr = "Notifications en arrière-plan : reconnexion ($attempt/$maxAttempts)…",
+            language = language,
+        ) else localizedText(
+            pl = "Powiadomienia w tle: ponowne łączenie (próba $attempt)…",
+            en = "Background notifications: reconnecting (attempt $attempt)…",
+            de = "Hintergrundbenachrichtigungen: erneutes Verbinden (Versuch $attempt)…",
+            es = "Notificaciones en segundo plano: reconectando (intento $attempt)…",
+            fr = "Notifications en arrière-plan : reconnexion (tentative $attempt)…",
+            language = language,
+        )
+        WaitingForNetwork -> localizedText(
+            pl = "Powiadomienia w tle: oczekiwanie na sieć / PC…",
+            en = "Background notifications: waiting for network / PC…",
+            de = "Hintergrundbenachrichtigungen: warte auf Netzwerk / PC…",
+            es = "Notificaciones en segundo plano: esperando red / PC…",
+            fr = "Notifications en arrière-plan : en attente du réseau / PC…",
             language = language,
         )
         is Custom -> text
@@ -180,7 +198,12 @@ internal fun localizedPushStatus(status: MobilePushStatus): String = when (statu
     MobilePushStatus.TokenExpired -> tr(R.string.push_status_token_expired)
     MobilePushStatus.ChannelDenied -> tr(R.string.push_status_channel_denied)
     MobilePushStatus.HermesUnreachable -> tr(R.string.push_status_hermes_unreachable)
-    is MobilePushStatus.Reconnecting -> tr(R.string.push_status_reconnecting, status.attempt, status.maxAttempts)
+    is MobilePushStatus.Reconnecting -> if (status.maxAttempts > 0) {
+        tr(R.string.push_status_reconnecting, status.attempt, status.maxAttempts)
+    } else {
+        tr(R.string.push_status_reconnecting_resilient, status.attempt)
+    }
+    MobilePushStatus.WaitingForNetwork -> tr(R.string.push_status_waiting_network)
     is MobilePushStatus.Custom -> status.text
 }
 
@@ -195,28 +218,65 @@ internal data class WakePreviewMeta(
     val sessionId: String? = null,
 )
 
+/** Bounded metadata for one active/waiting non-Sealed session shown in InboxStyle (FR-055). */
+internal data class ActiveWakeSession(
+    val profileRef: String,
+    val profileLabel: String?,
+    val sessionId: String,
+    val chatTitle: String?,
+    val state: String,
+    val activeTool: String?,
+    val needsInput: Boolean,
+    val pendingCount: Int,
+)
+
 object MobilePush {
     const val CHANNEL = "hermes-events"
     const val SERVICE_CHANNEL = "hermes-connection"
+    const val ACTIVE_CHATS_CHANNEL = "hermes-active-chats"
     const val SERVICE_NOTIFICATION_ID = 4105
+    const val ACTIVE_CHATS_NOTIFICATION_ID = 4106
     internal const val WS_CLOSE_HERMES_STOPPED = 4408
-    internal const val MAX_TRANSIENT_RECONNECT_ATTEMPTS = 3
+    internal const val MAX_TRANSIENT_RECONNECT_ATTEMPTS = 5
     internal const val INTERNAL_INTENT_NONCE_EXTRA = "hermes_internal_nonce"
 
     /**
-     * T1 lifecycle policy: stop the foreground notification service completely (zero lingering task)
-     * when PC Hermes exits (`4408` / `1013`), auth fails (`4401`/`401`/`4403`/`403`), or after
-     * [MAX_TRANSIENT_RECONNECT_ATTEMPTS] failed reconnect attempts.
+     * Sprint I (FR-055) resilient lifecycle policy: stop permanently ONLY on terminal auth/revocation/disabled
+     * codes (`4401`, `401`, `4403`, `403`, `4410`). Transient disconnects, Wi-Fi/5G handoffs, and brief
+     * PC/Hermes restarts (`4408`, `1012`, `1013`, `-1`, `1006`, `1011`) retry with bounded exponential backoff
+     * + active NetworkCallback wakeups.
      */
     internal fun shouldStopStreamAfterClose(closeCode: Int, consecutiveFailures: Int): Boolean {
-        if (closeCode in setOf(WS_CLOSE_HERMES_STOPPED, 1013, 4401, 401, 4403, 403)) return true
-        return consecutiveFailures >= MAX_TRANSIENT_RECONNECT_ATTEMPTS
+        return closeCode in setOf(4401, 401, 4403, 403, 4410)
     }
 
-    private val reconnectDelays = longArrayOf(3_000, 8_000, 15_000)
+    private val reconnectDelays = longArrayOf(3_000L, 8_000L, 15_000L, 30_000L, 60_000L)
 
-    internal fun reconnectDelayMs(closeCode: Int, scheduled: Int): Long? =
-        if (shouldStopStreamAfterClose(closeCode, scheduled)) null else reconnectDelays.getOrNull(scheduled)
+    internal fun reconnectDelayMs(closeCode: Int, scheduled: Int): Long? {
+        if (shouldStopStreamAfterClose(closeCode, scheduled)) return null
+        return reconnectDelays[scheduled.coerceIn(0, reconnectDelays.lastIndex)]
+    }
+
+    /**
+     * Jittered reconnect delay for prolonged outages (up to 5 min) + HTTP 429 Retry-After respect.
+     */
+    internal fun reconnectWaitMs(
+        closeCode: Int,
+        scheduled: Int,
+        retryAfterSeconds: Long? = null,
+        randomUnit: Double = java.util.concurrent.ThreadLocalRandom.current().nextDouble(),
+    ): Long? {
+        val base = reconnectDelayMs(closeCode, scheduled) ?: return null
+        val escalated = when {
+            scheduled >= 10 -> 300_000L
+            scheduled >= 7 -> 120_000L
+            else -> base
+        }
+        val factor = 0.8 + (randomUnit.coerceIn(0.0, 1.0) * 0.4)
+        val jittered = (escalated * factor).toLong().coerceAtLeast(1_000L)
+        val retryAfterMs = retryAfterSeconds?.coerceIn(1L, 3600L)?.times(1000L) ?: 0L
+        return maxOf(jittered, retryAfterMs)
+    }
 
     private val internalIntentNonce: String = ByteArray(16).also {
         java.security.SecureRandom().nextBytes(it)
@@ -235,7 +295,7 @@ object MobilePush {
     private val ALLOWED_KEYS = setOf("wake", "request_ref", "kind", "seq", "ts")
     private val ALLOWED_KINDS = setOf(
         "approval", "approval.request", "clarify", "clarify.request",
-        "input", "completed", "failed", "unknown", "test",
+        "input", "completed", "failed", "unknown", "test", "activity",
     )
 
     /** True only while the background stream holds an open authenticated WebSocket. */
@@ -294,6 +354,39 @@ object MobilePush {
         )
     }
 
+    /**
+     * Dual-layer Sealed guard for GET /mobile/v1/wake-active-sessions (FR-055):
+     * unconditionally drops any session whose `profile_ref` is invalid or in [localSealedProfiles].
+     */
+    internal fun parseSafeActiveSessions(rawJson: String?, localSealedProfiles: Set<String>): List<ActiveWakeSession> {
+        if (rawJson.isNullOrBlank() || rawJson.length > 16384) return emptyList()
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val arr = obj.optJSONArray("sessions") ?: return emptyList()
+        val out = mutableListOf<ActiveWakeSession>()
+        for (i in 0 until minOf(arr.length(), 16)) {
+            val row = arr.optJSONObject(i) ?: continue
+            val pref = row.optString("profile_ref").trim()
+            if (!org.hermesmobile.app.data.validLocalProfileRef(pref) || pref in localSealedProfiles) continue
+            val sid = row.optString("session_id").trim().take(128)
+            if (sid.isEmpty()) continue
+            val profileLabel = row.optString("profile_label").trim().take(40).takeIf { it.isNotEmpty() }
+            val chatTitle = row.optString("chat_title").trim().take(80).takeIf { it.isNotEmpty() }
+            val state = row.optString("state").trim().ifEmpty { "running" }
+            val activeTool = row.optString("active_tool").trim().take(60).takeIf { it.isNotEmpty() }
+            out += ActiveWakeSession(
+                profileRef = pref,
+                profileLabel = profileLabel,
+                sessionId = sid,
+                chatTitle = chatTitle,
+                state = state,
+                activeTool = activeTool,
+                needsInput = row.optBoolean("needs_input", false),
+                pendingCount = row.optInt("pending_count", 0).coerceAtLeast(0),
+            )
+        }
+        return out
+    }
+
     internal fun loadWakeCreds(app: MobileApp): org.hermesmobile.app.data.WakeCredentials? =
         app.repository.loadWakeCredentials()
             ?: runCatching { org.hermesmobile.app.data.WakeStore(app).load() }.getOrNull()
@@ -310,6 +403,16 @@ object MobilePush {
             NotificationChannel(SERVICE_CHANNEL, lctx.getString(R.string.push_channel_service_name), NotificationManager.IMPORTANCE_MIN)
                 .apply {
                     description = lctx.getString(R.string.push_channel_service_desc)
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                }
+        )
+        manager?.createNotificationChannel(
+            NotificationChannel(ACTIVE_CHATS_CHANNEL, lctx.getString(R.string.push_channel_active_name), NotificationManager.IMPORTANCE_LOW)
+                .apply {
+                    description = lctx.getString(R.string.push_channel_active_desc)
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     setSound(null, null)
                     enableVibration(false)
                     setShowBadge(false)
@@ -443,6 +546,76 @@ object MobilePush {
         }
         manager.notify(ref?.hashCode() ?: 901, builder.build())
     }
+
+    /**
+     * Expandable InboxStyle ("Live Activity") background notification for active non-Sealed chats (FR-055).
+     * Automatically cancelled when [sessions] is empty; never renders Sealed profiles or message content.
+     */
+    internal fun updateActiveChatsNotification(context: Context, sessions: List<ActiveWakeSession>) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val sealed = runCatching { UiPreferences(context).allPrivateProfiles() }.getOrDefault(emptySet())
+        val safeSessions = sessions.filter { it.profileRef !in sealed }
+        if (safeSessions.isEmpty() || !notificationsAllowed(context) || !UiPreferences(context).backgroundNotificationsEnabled) {
+            manager.cancel(ACTIVE_CHATS_NOTIFICATION_ID)
+            return
+        }
+        val lctx = ensureChannels(context)
+        val single = safeSessions.singleOrNull()
+        val intent = Intent(context, MainActivity::class.java)
+            .setAction("org.hermesmobile.app.OPEN")
+            .putExtra(INTERNAL_INTENT_NONCE_EXTRA, internalIntentNonce)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (single != null) {
+            intent.putExtra("profile_ref", single.profileRef)
+            intent.putExtra("session_id", single.sessionId)
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            ACTIVE_CHATS_NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        fun formatLine(s: ActiveWakeSession): String {
+            val label = when {
+                !s.profileLabel.isNullOrBlank() && !s.chatTitle.isNullOrBlank() -> "${s.profileLabel} • ${s.chatTitle}"
+                !s.chatTitle.isNullOrBlank() -> s.chatTitle
+                !s.profileLabel.isNullOrBlank() -> s.profileLabel
+                else -> "Hermes"
+            }
+            val stage = when {
+                s.state == "waiting_approval" -> lctx.getString(R.string.push_active_state_approval)
+                s.state == "waiting_clarify" -> lctx.getString(R.string.push_active_state_clarify)
+                !s.activeTool.isNullOrBlank() -> s.activeTool
+                else -> lctx.getString(R.string.push_active_state_working)
+            }
+            return "$label — $stage"
+        }
+        val lines = safeSessions.take(5).map(::formatLine)
+        val style = Notification.InboxStyle()
+            .setBigContentTitle(lctx.getString(R.string.push_active_title, safeSessions.size))
+        lines.forEach { style.addLine(it) }
+        val publicNotif = Notification.Builder(context, ACTIVE_CHATS_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Hermes")
+            .setContentText(lctx.getString(R.string.push_active_public_text))
+            .build()
+        val notif = Notification.Builder(context, ACTIVE_CHATS_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(lctx.getString(R.string.push_active_title, safeSessions.size))
+            .setContentText(lines.first())
+            .setStyle(style)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotif)
+            .setContentIntent(openPending)
+            .build()
+        manager.notify(ACTIVE_CHATS_NOTIFICATION_ID, notif)
+    }
+
+    internal fun cancelActiveChatsNotification(context: Context) {
+        context.getSystemService(NotificationManager::class.java)?.cancel(ACTIVE_CHATS_NOTIFICATION_ID)
+    }
 }
 
 /**
@@ -467,8 +640,13 @@ class NotificationStreamService : Service() {
     private val startGen = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var socket: WebSocket? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val networkRestored = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val networkTransitionFilter = NetworkTransitionFilter()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val main = Handler(Looper.getMainLooper())
+    private val activeRefreshLock = Any()
+    private var activeRefreshJob: Job? = null
+    private val activeRefreshCoordinator = ActiveRefreshCoordinator()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -514,11 +692,45 @@ class NotificationStreamService : Service() {
         }.isSuccess
     }
 
+    private fun hasInternetNetwork(): Boolean {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return true
+        val active = manager.activeNetwork ?: return false
+        val caps = manager.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val manager = getSystemService(ConnectivityManager::class.java) ?: return
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                val decision = networkTransitionFilter.onAvailable(
+                    handle = network.networkHandle,
+                    nowMs = android.os.SystemClock.elapsedRealtime(),
+                )
+                if (decision.shouldResetBackoff) networkRestored.set(true)
+                if (decision.shouldWake) wake.trySend(Unit)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: android.net.NetworkCapabilities) {
+                val hasInternet = networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val mask = (if (networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) 1 else 0) or
+                    (if (networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) 2 else 0) or
+                    (if (networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) 4 else 0)
+                val decision = networkTransitionFilter.onCapabilitiesChanged(
+                    handle = network.networkHandle,
+                    nowHasInternet = hasInternet,
+                    mask = mask,
+                    nowMs = android.os.SystemClock.elapsedRealtime(),
+                )
+                if (decision.shouldResetBackoff) networkRestored.set(true)
+                if (decision.shouldWake) wake.trySend(Unit)
+            }
+
+            override fun onLost(network: Network) {
+                networkTransitionFilter.onLost()
+                // Immediately drop half-open socket when active interface disappears so reconnect doesn't stall.
+                runCatching { socket?.cancel() }
                 wake.trySend(Unit)
             }
         }
@@ -579,10 +791,19 @@ class NotificationStreamService : Service() {
                 }
                 return
             }
+            if (!hasInternetNetwork()) {
+                MobilePush.streamConnected = false
+                setStatus(MobilePushStatus.WaitingForNetwork)
+                withTimeoutOrNull(60_000L) { wake.receive() }
+                if (networkRestored.getAndSet(false)) {
+                    attempt = 0
+                }
+                continue
+            }
             val endpoint = wakeCreds.endpoint
             val pin = wakeCreds.pin
             val token = wakeCreds.wakeToken
-            val closed = CompletableDeferred<Int>()
+            val closed = CompletableDeferred<Pair<Int, Long?>>()
             var opened = false
             var openedAtMs = 0L
             var receivedFrame = false
@@ -607,6 +828,7 @@ class NotificationStreamService : Service() {
                     openedAtMs = android.os.SystemClock.elapsedRealtime()
                     MobilePush.streamConnected = true
                     setStatus(MobilePushStatus.Connected)
+                    scheduleActiveChatsRefresh(app, client, endpoint, token, debounceMs = 0L, clearOnFinalFailure = false)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -617,6 +839,10 @@ class NotificationStreamService : Service() {
                         if (value > prefs.getLong("last_seq", 0L)) prefs.edit().putLong("last_seq", value).apply()
                     }
                     scope.launch(Dispatchers.IO) {
+                        if (frame.kind == "activity") {
+                            scheduleActiveChatsRefresh(app, client, endpoint, token, debounceMs = 350L, clearOnFinalFailure = false)
+                            return@launch
+                        }
                         val meta = if (frame.requestRef != null) {
                             fetchWakePreview(client, endpoint, token, frame.requestRef, UiPreferences(app).allPrivateProfiles())
                         } else {
@@ -638,25 +864,30 @@ class NotificationStreamService : Service() {
                                 )
                             }
                         }
+                        if (frame.kind in setOf("approval", "approval.request", "clarify", "clarify.request", "completed", "failed")) {
+                            val isTerminal = frame.kind in setOf("completed", "failed")
+                            scheduleActiveChatsRefresh(app, client, endpoint, token, debounceMs = 0L, clearOnFinalFailure = isTerminal)
+                        }
                     }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(1000, null)
-                    closed.complete(code)
+                    closed.complete(code to null)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    closed.complete(code)
+                    closed.complete(code to null)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    closed.complete(response?.code ?: -1)
+                    val retryAfter = response?.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                    closed.complete((response?.code ?: -1) to retryAfter)
                 }
             }
             val ws = client.newWebSocket(request, listener)
             socket = ws
-            val code = try {
+            val (code, retryAfterSeconds) = try {
                 closed.await()
             } catch (cancelled: CancellationException) {
                 ws.cancel()
@@ -670,14 +901,8 @@ class NotificationStreamService : Service() {
                 (receivedFrame || (openedAtMs > 0L && (android.os.SystemClock.elapsedRealtime() - openedAtMs) >= 10_000L))
             if (healthySession) attempt = 0
             when (code) {
-                MobilePush.WS_CLOSE_HERMES_STOPPED, 1013 -> {
-                    if (shouldContinueOrStop(loopGen, status = MobilePushStatus.HermesStopped)) {
-                        attempt = 0
-                        continue
-                    }
-                    return
-                }
                 4401, 401, 403 -> {
+                    MobilePush.cancelActiveChatsNotification(app)
                     val observedGen = startGen.get()
                     // Atomically clear wakeStore ONLY if stored credentials still match this socket's captured token.
                     val clearedOrEmpty = withContext(Dispatchers.IO) {
@@ -701,6 +926,7 @@ class NotificationStreamService : Service() {
                     return
                 }
                 4403, 4410 -> {
+                    MobilePush.cancelActiveChatsNotification(app)
                     if (shouldContinueOrStop(loopGen, status = MobilePushStatus.ChannelDenied)) {
                         attempt = 0
                         continue
@@ -708,8 +934,12 @@ class NotificationStreamService : Service() {
                     return
                 }
             }
-            val wait = MobilePush.reconnectDelayMs(code, attempt)
+            if (code == MobilePush.WS_CLOSE_HERMES_STOPPED || code == 1013) {
+                MobilePush.cancelActiveChatsNotification(app)
+            }
+            val wait = MobilePush.reconnectWaitMs(code, attempt, retryAfterSeconds)
             if (wait == null) {
+                MobilePush.cancelActiveChatsNotification(app)
                 if (shouldContinueOrStop(loopGen, status = MobilePushStatus.HermesUnreachable)) {
                     attempt = 0
                     continue
@@ -717,8 +947,32 @@ class NotificationStreamService : Service() {
                 return
             }
             attempt++
-            setStatus(MobilePushStatus.Reconnecting(attempt, MobilePush.MAX_TRANSIENT_RECONNECT_ATTEMPTS))
-            withTimeoutOrNull(wait) { wake.receive() }
+            setStatus(
+                if (attempt >= 3) MobilePushStatus.WaitingForNetwork
+                else MobilePushStatus.Reconnecting(attempt, 0),
+            )
+            val retryFloorMs = retryAfterSeconds?.coerceIn(1L, 3600L)?.times(1000L) ?: 0L
+            val retryDeadlineMs = if (retryFloorMs > 0L) {
+                android.os.SystemClock.elapsedRealtime() + retryFloorMs
+            } else {
+                0L
+            }
+            val waitDeadlineMs = android.os.SystemClock.elapsedRealtime() + wait
+            while (scope.isActive) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                val rem = waitDeadlineMs - now
+                if (rem <= 0L) break
+                val woken = withTimeoutOrNull(rem) { wake.receive() } != null
+                if (!woken) break
+                if (startGen.get() != loopGen) break
+                if (retryDeadlineMs > 0L && android.os.SystemClock.elapsedRealtime() < retryDeadlineMs) {
+                    continue
+                }
+                break
+            }
+            if (networkRestored.getAndSet(false) && retryDeadlineMs == 0L) {
+                attempt = 0
+            }
         }
         } finally {
             synchronized(loopLock) {
@@ -743,8 +997,9 @@ class NotificationStreamService : Service() {
             .get()
             .build()
         val previewClient = client.newBuilder()
-            .callTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .callTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
             .build()
         previewClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching WakePreviewMeta()
@@ -753,6 +1008,84 @@ class NotificationStreamService : Service() {
         }
     }.getOrDefault(WakePreviewMeta())
 
+    private fun scheduleActiveChatsRefresh(
+        app: MobileApp,
+        client: okhttp3.OkHttpClient,
+        endpoint: String,
+        wakeToken: String,
+        debounceMs: Long,
+        clearOnFinalFailure: Boolean,
+    ) {
+        synchronized(activeRefreshLock) {
+            val seq = activeRefreshCoordinator.beginRefresh(clearOnFinalFailure)
+            activeRefreshJob?.cancel()
+            activeRefreshJob = scope.launch(Dispatchers.IO) {
+                if (debounceMs > 0L) delay(debounceMs)
+                refreshActiveChatsNotification(
+                    app = app,
+                    client = client,
+                    endpoint = endpoint,
+                    wakeToken = wakeToken,
+                    expectedSeq = seq,
+                )
+            }
+        }
+    }
+
+    private suspend fun refreshActiveChatsNotification(
+        app: MobileApp,
+        client: okhttp3.OkHttpClient,
+        endpoint: String,
+        wakeToken: String,
+        expectedSeq: Long,
+    ) {
+        val retryDelays = longArrayOf(0L, 2_000L, 5_000L)
+        for (waitMs in retryDelays) {
+            if (waitMs > 0L) delay(waitMs)
+            coroutineContext.ensureActive()
+            if (!activeRefreshCoordinator.isCurrent(expectedSeq)) return
+            val localSealed = runCatching { UiPreferences(app).allPrivateProfiles() }.getOrDefault(emptySet())
+            val sessions = runCatching {
+                val req = Request.Builder()
+                    .url(endpoint.trimEnd('/') + "/mobile/v1/wake-active-sessions")
+                    .header("Authorization", "Bearer $wakeToken")
+                    .header("X-Hermes-Mobile-Protocol", MobileProtocol.CURRENT.toString())
+                    .get()
+                    .build()
+                val activeClient = client.newBuilder()
+                    .callTimeout(4, TimeUnit.SECONDS)
+                    .readTimeout(4, TimeUnit.SECONDS)
+                    .build()
+                activeClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val body = resp.body?.let { it.byteStream().readBounded(16384).toString(Charsets.UTF_8) }
+                        ?: return@runCatching emptyList()
+                    MobilePush.parseSafeActiveSessions(body, localSealed)
+                }
+            }.getOrNull()
+            coroutineContext.ensureActive()
+            if (sessions != null) {
+                if (activeRefreshCoordinator.markSuccess(expectedSeq)) {
+                    main.post {
+                        if (activeRefreshCoordinator.isCurrent(expectedSeq)) {
+                            MobilePush.updateActiveChatsNotification(app, sessions)
+                        }
+                    }
+                }
+                return
+            }
+        }
+        coroutineContext.ensureActive()
+        // Clear stale active-chats notification if sticky terminal-clear flag is armed (N5).
+        if (activeRefreshCoordinator.consumeClearOnFinalFailure(expectedSeq)) {
+            main.post {
+                if (activeRefreshCoordinator.isCurrent(expectedSeq)) {
+                    MobilePush.cancelActiveChatsNotification(app)
+                }
+            }
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         (application as? MobileApp)?.repository?.clearConversationsOnAppClose()
         super.onTaskRemoved(rootIntent)
@@ -760,6 +1093,7 @@ class NotificationStreamService : Service() {
 
     override fun onDestroy() {
         MobilePush.streamConnected = false
+        MobilePush.cancelActiveChatsNotification(this)
         socket?.cancel()
         socket = null
         networkCallback?.let { cb ->
@@ -781,5 +1115,95 @@ class NotificationStreamService : Service() {
         fun stop(context: Context) {
             runCatching { context.stopService(Intent(context, NotificationStreamService::class.java)) }
         }
+    }
+}
+
+/**
+ * Coordinates active-chats notification refreshes so:
+ * 1) A sticky clear-on-failure flag from a terminal event (`completed`/`failed`) is NOT lost if
+ *    an `activity` wake arrives immediately after (N5).
+ * 2) A slow response from a superseded refresh sequence can never overwrite a newer update (N5).
+ */
+internal class ActiveRefreshCoordinator {
+    private val seq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val pendingClearOnFailure = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun beginRefresh(clearOnFinalFailure: Boolean): Long {
+        if (clearOnFinalFailure) pendingClearOnFailure.set(true)
+        return seq.incrementAndGet()
+    }
+
+    fun isCurrent(expectedSeq: Long): Boolean = seq.get() == expectedSeq
+
+    fun markSuccess(expectedSeq: Long): Boolean {
+        if (seq.get() != expectedSeq) return false
+        pendingClearOnFailure.set(false)
+        return true
+    }
+
+    fun consumeClearOnFinalFailure(expectedSeq: Long): Boolean {
+        if (seq.get() != expectedSeq) return false
+        return pendingClearOnFailure.getAndSet(false)
+    }
+}
+
+internal data class NetworkTransitionDecision(
+    val shouldWake: Boolean,
+    val shouldResetBackoff: Boolean,
+)
+
+/**
+ * Filters noisy Android ConnectivityManager callbacks (5G/LTE RSSI & bandwidth jitter) so
+ * NotificationStreamService only wakes/resets exponential backoff on real connectivity
+ * transitions (offline->online, new network handle, or Wi-Fi/Cellular/VPN handoff).
+ */
+internal class NetworkTransitionFilter(
+    private val minResetIntervalMs: Long = 10_000L,
+) {
+    private var hasInternet: Boolean = false
+    private var networkHandle: Long = -1L
+    private var transportMask: Int = -1
+    private var lastResetMs: Long = Long.MIN_VALUE / 4
+
+    @Synchronized
+    fun onLost(): NetworkTransitionDecision {
+        hasInternet = false
+        networkHandle = -1L
+        transportMask = -1
+        return NetworkTransitionDecision(shouldWake = true, shouldResetBackoff = false)
+    }
+
+    @Synchronized
+    fun onAvailable(handle: Long, nowMs: Long): NetworkTransitionDecision {
+        val changed = !hasInternet || networkHandle != handle
+        hasInternet = true
+        networkHandle = handle
+        if (!changed) return NetworkTransitionDecision(shouldWake = false, shouldResetBackoff = false)
+        val reset = (nowMs - lastResetMs) >= minResetIntervalMs
+        if (reset) lastResetMs = nowMs
+        return NetworkTransitionDecision(shouldWake = true, shouldResetBackoff = reset)
+    }
+
+    @Synchronized
+    fun onCapabilitiesChanged(
+        handle: Long,
+        nowHasInternet: Boolean,
+        mask: Int,
+        nowMs: Long,
+    ): NetworkTransitionDecision {
+        if (!nowHasInternet) {
+            hasInternet = false
+            return NetworkTransitionDecision(shouldWake = false, shouldResetBackoff = false)
+        }
+        val changed = !hasInternet ||
+            networkHandle != handle ||
+            (transportMask != -1 && transportMask != mask)
+        hasInternet = true
+        networkHandle = handle
+        transportMask = mask
+        if (!changed) return NetworkTransitionDecision(shouldWake = false, shouldResetBackoff = false)
+        val reset = (nowMs - lastResetMs) >= minResetIntervalMs
+        if (reset) lastResetMs = nowMs
+        return NetworkTransitionDecision(shouldWake = true, shouldResetBackoff = reset)
     }
 }

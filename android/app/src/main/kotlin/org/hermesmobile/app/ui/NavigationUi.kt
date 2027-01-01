@@ -51,6 +51,7 @@ import org.hermesmobile.app.data.ClientDiagnostics
     search: String,
     onSearch: (String) -> Unit,
     sealed: Boolean = false,
+    searchFocusRequester: FocusRequester? = null,
     filters: @Composable () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
@@ -84,6 +85,7 @@ import org.hermesmobile.app.data.ClientDiagnostics
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, color = colors.onSurface),
                     cursorBrush = SolidColor(colors.onSurface),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).ownConversationGestures()
+                        .then(if (searchFocusRequester != null) Modifier.focusRequester(searchFocusRequester) else Modifier)
                         .semantics { contentDescription = searchHint },
                     decorationBox = { input ->
                         Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.heightIn(min = 48.dp)) {

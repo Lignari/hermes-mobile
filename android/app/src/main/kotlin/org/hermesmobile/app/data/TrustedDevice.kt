@@ -58,7 +58,7 @@ internal object AndroidInstallationKeys : InstallationKeys {
                 HARDWARE_AUTH_WINDOW_SECONDS,
                 KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
             )
-            .setInvalidatedByBiometricEnrollment(true)
+            .setInvalidatedByBiometricEnrollment(false)
             .apply {
                 if (strongBox && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                     setIsStrongBoxBacked(true)
@@ -177,6 +177,10 @@ internal data class TrustedDevice(
         }
     }
 
+    @Volatile
+    var lastGrantedExpiresInSeconds: Int = 900
+        private set
+
     fun exchange(gateway: Gateway, origin: String, keys: InstallationKeys): String {
         if (signingFingerprint(keys.publicKey(alias)) != fingerprint) throw DeviceKeyUnavailable()
         val challenge = gateway.call("/device-auth/challenges", scope())
@@ -188,8 +192,10 @@ internal data class TrustedDevice(
         val grant = gateway.call("/device-auth/exchanges", scope().put("challenge", nonce).put("signature", signature))
         verifyReply(grant, includesFingerprint = true)
         val access = grant.getString("access_token")
-        require(grant.opt("token_type") == "Bearer" && grant.opt("expires_in") == 900 &&
+        val expiresIn = grant.optInt("expires_in", -1)
+        require(grant.opt("token_type") == "Bearer" && expiresIn in 300..3600 &&
             !grant.has("refresh_token") && access.matches(Regex("[A-Za-z0-9_-]{64}"))) { "Niezgodna odpowiedź wydania tokenu" }
+        lastGrantedExpiresInSeconds = expiresIn
         return access
     }
 

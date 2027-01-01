@@ -91,6 +91,13 @@ internal enum class ErrorText(
         "Sin permisos para este recurso en el PC.",
         "Aucune autorisation pour cette ressource sur le PC.",
     ),
+    LOCAL_PROFILES_GRANT_REQUIRED(
+        "Brak dostępu do profili na tym PC — w kreatorze na PC otwórz „Zarządzaj urządzeniami” i przyznaj dostęp do profili.",
+        "No permission for profiles on this PC — open Manage devices in the PC Setup Wizard and grant profile access.",
+        "Kein Zugriff auf Profile auf diesem PC — öffne im PC-Assistenten „Geräte verwalten“ und erteile den Profilzugriff.",
+        "Sin acceso a los perfiles en este PC — abre Administrar dispositivos en el asistente del PC y concede acceso.",
+        "Aucun accès aux profils sur ce PC — ouvrez Gérer les appareils dans l'assistant PC et accordez l'accès aux profils.",
+    ),
     HTTP_409(
         "Brama PC odrzuciła operację (HTTP 409) — odśwież rozmowę lub sprawdź stan Hermes Desktop.",
         "The PC gateway rejected the operation (HTTP 409) — refresh the chat or check Hermes Desktop status.",

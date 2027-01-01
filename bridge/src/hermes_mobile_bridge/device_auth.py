@@ -19,6 +19,8 @@ UUID_PATTERN = r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
 PROFILE_PATTERN = r'^[A-Za-z0-9._-]{1,96}$'
 CHALLENGE_TTL = 60
 ACCESS_TTL = 900
+EXTENDED_ACCESS_TTL = 3600
+TOKEN_ROTATION_GRACE_SECONDS = 60
 MAX_CHALLENGES = 2048
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS device_key_invites(
@@ -210,15 +212,17 @@ class DeviceKeys:
         return {'mode': MODE, 'purpose': 'access', 'challenge': nonce, 'origin': origin,
                 'profile': profile, 'device_id': device, 'pairing_id': pairing}
 
-    def exchange(self, device, pairing, profile, origin, nonce, signature):
+    def exchange(self, device, pairing, profile, origin, nonce, signature, *, ttl: int | None = None):
         if profile != self.store.profile:
             raise PermissionError('invalid device proof')
+        effective_ttl = EXTENDED_ACCESS_TTL if ttl == EXTENDED_ACCESS_TTL else ACCESS_TTL
         with self.store.transaction() as db:
             now = time.time()
             proof = db.execute("""SELECT sequence FROM device_key_challenges WHERE nonce=?
                 AND profile=? AND device=? AND enrollment=? AND origin=? AND expires>?""",
                                (nonce, profile, device, pairing, origin, now)).fetchone()
-            key = db.execute("""SELECT k.*,d.status FROM device_keys k JOIN devices d
+            key = db.execute("""SELECT k.*,d.status,d.token_hash AS cur_token_hash,d.token_expires AS cur_token_expires
+                FROM device_keys k JOIN devices d
                 ON d.id=k.device AND d.profile=k.profile
                 WHERE k.profile=? AND k.device=? AND k.enrollment=? AND k.origin=?""",
                              (profile, device, pairing, origin)).fetchone()
@@ -229,12 +233,23 @@ class DeviceKeys:
             revoked = key['status'] != 'approved'
             if not revoked:
                 access = secrets.token_urlsafe(48)
-                db.execute('UPDATE devices SET token_hash=?,token_expires=? WHERE id=? AND profile=?',
-                           (_digest(access), now+ACCESS_TTL, device, profile))
+                old_hash = key['cur_token_hash']
+                old_exp = float(key['cur_token_expires'] or 0)
+                if old_hash and old_exp > now:
+                    prev_hash = old_hash
+                    prev_exp = min(old_exp, now + TOKEN_ROTATION_GRACE_SECONDS)
+                else:
+                    prev_hash = None
+                    prev_exp = 0.0
+                db.execute(
+                    'UPDATE devices SET token_hash=?,token_expires=?,prev_token_hash=?,prev_token_expires=? '
+                    'WHERE id=? AND profile=?',
+                    (_digest(access), now + effective_ttl, prev_hash, prev_exp, device, profile),
+                )
                 db.execute('UPDATE device_keys SET last_exchange=? WHERE profile=? AND device=?',
                            (proof['sequence'], profile, device))
         if revoked:
             raise DeviceRevoked()
         return {'mode': MODE, 'device_id': device, 'pairing_id': pairing, 'profile': profile,
                 'fingerprint': key['fingerprint'], 'token_type': 'Bearer',
-                'access_token': access, 'expires_in': ACCESS_TTL}
+                'access_token': access, 'expires_in': effective_ttl}

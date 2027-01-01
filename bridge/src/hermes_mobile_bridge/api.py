@@ -15,14 +15,17 @@ from .mobile_delivery import MobileDelivery, bounded, failure, read_deadline
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.middleware.gzip import GZipMiddleware
 
 from .device_auth import ChallengeLimit, DeviceRevoked, PROFILE_PATTERN, UUID_PATTERN, is_mobile_bootstrap
 from . import local_profiles as lp
 from .app_updates import AppUpdateStore
+from .live_stream import LiveSessionHub
 from .polish_tts import MAX_TTS_CHUNK_CHARS
 from .receipts import mobile_metadata
-from .reply_media import ReplyMediaRegistry, default_allowed_roots
+from .reply_media import ReplyMediaError, ReplyMediaRegistry, default_allowed_roots
 from .store import digest
+from .tls_info import inspect_tls_cert_detailed, reconcile_loaded_tls_cert
 
 PUBLISHED_MIME_EXT = {
     'image/png': '.png', 'image/jpeg': '.jpg', 'application/pdf': '.pdf',
@@ -84,6 +87,7 @@ class Title(Input):
     title: str = Field(default='', max_length=200)
     cwd: str | None = Field(default=None, min_length=1, max_length=4096, strict=True)
     request_id: str | None = Field(default=None, min_length=1, max_length=128, strict=True)
+    project_id: str | None = Field(default=None, min_length=1, max_length=256, strict=True)
 
 
 class CreateReceiptReadback(Input):
@@ -190,9 +194,11 @@ class SealedProfilesUpdate(Input):
 
 def create_app(store, backend=None, files_root=None, *, allow_loopback_http=False, fcm=None, notification_hub=None,
                staging_quota_bytes=100*1024*1024, staging_quota_files=100,
-               staging_ttl_seconds=86400, voice_inbox=None, ota_dir=None):
+               staging_ttl_seconds=86400, voice_inbox=None, ota_dir=None,
+               tls_cert_path=None, started_at_mono=None):
     from .notifications import DirectNotificationHub
     hub = notification_hub or fcm or DirectNotificationHub()
+    live_hub = LiveSessionHub()
     if backend is None:
         from .hermes_adapter import HermesBackend
         backend = HermesBackend(profile=store.profile)
@@ -291,6 +297,7 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
         return created
     upload_slots = asyncio.Semaphore(2)
     rate = {}
+    device_auth_rate = {}
     watched_sessions = {}
 
     def watch(identity):
@@ -534,30 +541,28 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
 
     @asynccontextmanager
     async def lifespan(app):
+        def _run_maintenance_sync():
+            try:
+                staging.cleanup()
+                staging.prune_terminal_submitted(older_than_seconds=14 * 86400.0)
+                _prune_orphan_addressed_uploads()
+                app.state.staging_health = 'ok'
+            except Exception:
+                app.state.staging_health = 'unavailable'
+            with suppress(Exception):
+                _prune_materialized_and_pending()
+            with suppress(Exception):
+                _prune_addressed_intents()
+            with suppress(Exception):
+                if hasattr(store, 'prune_maintenance'):
+                    store.prune_maintenance()
+
         async def maintenance():
             while True:
                 await asyncio.sleep(60)
-                try:
-                    staging.cleanup()
-                    staging.prune_terminal_submitted(older_than_seconds=14 * 86400.0)
-                    _prune_orphan_addressed_uploads()
-                    app.state.staging_health = 'ok'
-                except Exception:
-                    app.state.staging_health = 'unavailable'
-                with suppress(Exception):
-                    _prune_materialized_and_pending()
-                with suppress(Exception):
-                    _prune_addressed_intents()
+                await asyncio.to_thread(_run_maintenance_sync)
                 voice_http.cleanup()
-        staging.cleanup()
-        with suppress(Exception):
-            staging.prune_terminal_submitted(older_than_seconds=14 * 86400.0)
-        with suppress(Exception):
-            _prune_orphan_addressed_uploads()
-        with suppress(Exception):
-            _prune_materialized_and_pending()
-        with suppress(Exception):
-            _prune_addressed_intents()
+        _run_maintenance_sync()
         voice_http.cleanup()
         janitor = asyncio.create_task(maintenance())
         task = asyncio.create_task(push_loop()) if hub and hub.configured else None
@@ -577,11 +582,139 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
             await delivery.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    _gzip_excluded_types = (
+        'application/grpc', 'application/gzip', 'application/x-gzip', 'application/zip',
+        'application/vnd.android.package-archive',
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'application/octet-stream',
+        'audio/*', 'font/woff', 'font/woff2', 'image/*', 'text/event-stream', 'video/*',
+    )
+    app.add_middleware(
+        GZipMiddleware,
+        minimum_size=512,
+        compresslevel=5,
+        exclude_content_types=_gzip_excluded_types,
+    )
     app.state.store = store
     app.state.backend = backend
     app.state.notification_hub = hub
+    app.state.live_hub = live_hub
     app.state.voice_inbox = voice_inbox
     app.state.cleanup_staging = staging.cleanup
+    app.state.tls_cert_path = tls_cert_path
+    loaded_tls_meta, loaded_tls_sha = inspect_tls_cert_detailed(tls_cert_path) if tls_cert_path else (None, None)
+    app.state.loaded_tls_meta = loaded_tls_meta
+    app.state.loaded_tls_sha256 = loaded_tls_sha
+    app.state.started_at_mono = float(started_at_mono) if started_at_mono is not None else time.monotonic()
+    if hasattr(backend, 'on_live_stream_event') and getattr(backend, 'on_live_stream_event', None) is None:
+        backend.on_live_stream_event = live_hub.publish
+
+    _activity_sig_by_device: dict[str, str] = {}
+    _activity_sig_lock = __import__('threading').Lock()
+
+    def _filter_non_sealed_active_sessions(device_id: str) -> list[dict]:
+        prefs = store.get_push_preferences(device_id) if hasattr(store, 'get_push_preferences') else {'enabled': True}
+        if not prefs.get('enabled', True):
+            return []
+        sealed_refs = store.get_sealed_profiles(device_id) if hasattr(store, 'get_sealed_profiles') else set()
+        snap_fn = getattr(backend, 'list_active_sessions_snapshot', None)
+        raw_items = snap_fn() if callable(snap_fn) else []
+        out: list[dict] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            pref = item.get('profile_ref')
+            sid = item.get('session_id')
+            if not isinstance(pref, str) or not isinstance(sid, str) or not lp.valid_ref(pref) or not sid:
+                continue
+            if pref in sealed_refs:
+                continue
+            if hasattr(store, 'allows_push') and not store.allows_push(device_id, item):
+                continue
+            row: dict[str, object] = {
+                'profile_ref': pref,
+                'session_id': sid,
+                'state': str(item.get('state') or 'running'),
+                'needs_input': bool(item.get('needs_input', False)),
+                'pending_count': int(item.get('pending_count') or 0),
+            }
+            p_lbl = item.get('profile_label')
+            if isinstance(p_lbl, str) and p_lbl.strip():
+                row['profile_label'] = ''.join(c for c in p_lbl if 32 <= ord(c) != 127).strip()[:40]
+            c_title = item.get('chat_title')
+            if isinstance(c_title, str) and c_title.strip():
+                row['chat_title'] = ''.join(c for c in c_title if 32 <= ord(c) != 127).strip()[:80]
+            tool = item.get('active_tool')
+            if isinstance(tool, str) and tool.strip():
+                row['active_tool'] = ''.join(c for c in tool if 32 <= ord(c) != 127).strip()[:80]
+            out.append(row)
+            if len(out) >= 16:
+                break
+        return out
+
+    def _broadcast_activity_wake() -> None:
+        if not (hub and getattr(hub, 'configured', False)):
+            return
+        lp_pc = getattr(backend, 'local_profiles_pc', None)
+        if not lp_pc:
+            return
+        with suppress(Exception):
+            with store.lock:
+                dev_rows = store.db.execute(
+                    'SELECT id FROM devices WHERE profile=? AND status=?',
+                    (store.profile, 'approved'),
+                ).fetchall()
+            for drow in dev_rows:
+                dev_id = drow['id']
+                grant_rev = store.local_profiles_revision(dev_id, lp_pc)
+                if grant_rev is None:
+                    continue
+                filtered = _filter_non_sealed_active_sessions(dev_id)
+                sig = hashlib.sha256(
+                    json.dumps(filtered, sort_keys=True, separators=(',', ':')).encode('utf-8')
+                ).hexdigest()
+                with _activity_sig_lock:
+                    prev = _activity_sig_by_device.get(dev_id)
+                    if prev == sig:
+                        continue
+                    _activity_sig_by_device[dev_id] = sig
+                # First observation with empty list needs no wake frame.
+                if prev is None and not filtered:
+                    continue
+                if type(hub) is DirectNotificationHub:
+                    hub.publish(dev_id, 'activity', kind='activity', grant_rev=grant_rev)
+                else:
+                    hub.publish(dev_id, 'activity', kind='activity')
+
+    _activity_wake_scheduled = False
+    _activity_wake_lock = __import__('threading').Lock()
+
+    def _schedule_activity_wake() -> None:
+        nonlocal _activity_wake_scheduled
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _broadcast_activity_wake()
+            return
+        with _activity_wake_lock:
+            if _activity_wake_scheduled:
+                return
+            _activity_wake_scheduled = True
+
+        def _fire() -> None:
+            nonlocal _activity_wake_scheduled
+            with _activity_wake_lock:
+                _activity_wake_scheduled = False
+            asyncio.create_task(asyncio.to_thread(_broadcast_activity_wake))
+
+        loop.call_later(0.25, _fire)
+
+    app.state.broadcast_activity_wake = _broadcast_activity_wake
+    if hasattr(backend, 'on_activity_changed') and getattr(backend, 'on_activity_changed', None) is None:
+        backend.on_activity_changed = _schedule_activity_wake
 
     def error_response(request, status, detail):
         c3 = (request.url.path.startswith('/mobile/v1/requests/')
@@ -617,6 +750,7 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
             request.method == 'GET'
             and (
                 request.url.path == '/mobile/v1/health'
+                or request.url.path == '/mobile/v1/wake-active-sessions'
                 or bool(re.fullmatch(r'/mobile/v1/wake-preview/[0-9a-f]{64}', request.url.path))
             )
         )
@@ -716,10 +850,13 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                     except PermissionError:
                         pass
                     else:
-                        if request.method == 'GET' and re.fullmatch(r'/mobile/v1/wake-preview/[0-9a-f]{64}', path):
+                        if request.method == 'GET' and (
+                            path == '/mobile/v1/wake-active-sessions'
+                            or re.fullmatch(r'/mobile/v1/wake-preview/[0-9a-f]{64}', path)
+                        ):
                             clen = request.headers.get('content-length')
                             if request.headers.get('transfer-encoding') or (clen and clen.strip() not in ('0', '')):
-                                return JSONResponse({'detail': 'GET wake-preview must not carry a body'}, status_code=400)
+                                return JSONResponse({'detail': 'GET wake endpoint must not carry a body'}, status_code=400)
                             request.state.wake_preview_device = wake_dev
                             request.state.wake_preview_token = raw_auth[7:]
                             device = wake_dev
@@ -973,6 +1110,52 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
         return {'bridge': 'running', 'configured': caps.get('configured', False),
                 'connected': caps.get('connected', False)}
 
+    @app.get(prefix + '/pc-health')
+    async def pc_health(request: Request, device=Depends(auth)):
+        authorize_dispatch(request, device)
+        now = time.monotonic()
+        if now - float(health_cache['ts']) < 2.0 and health_cache['caps'] is not None:
+            caps = health_cache['caps']
+        else:
+            async with health_lock:
+                try:
+                    caps = await backend.capabilities()
+                except Exception:
+                    caps = {}
+                health_cache['ts'] = time.monotonic()
+                health_cache['caps'] = caps
+        tls_meta = await asyncio.to_thread(
+            reconcile_loaded_tls_cert,
+            getattr(app.state, 'tls_cert_path', None),
+            getattr(app.state, 'loaded_tls_meta', None),
+            getattr(app.state, 'loaded_tls_sha256', None),
+        )
+        uptime_seconds = max(0, int(time.monotonic() - float(getattr(app.state, 'started_at_mono', time.monotonic()))))
+        ps = getattr(app.state, 'voice_provider_store', None)
+        voice_local_avail = False
+        if ps is not None and hasattr(ps, 'local_available'):
+            with suppress(Exception):
+                voice_local_avail = bool(ps.local_available())
+        elif voice_inbox is not None and getattr(voice_inbox, 'processor', None) is not None:
+            probe = getattr(voice_inbox.processor, 'is_available', None)
+            if callable(probe):
+                with suppress(Exception):
+                    voice_local_avail = bool(probe())
+            else:
+                voice_local_avail = True
+        return JSONResponse(
+            {
+                'bridge': 'running',
+                'backend_mode': str(caps.get('backend_mode') or 'stock'),
+                'configured': bool(caps.get('configured', False)),
+                'connected': bool(caps.get('connected', False)),
+                'bridge_uptime_seconds': uptime_seconds,
+                'voice_local_available': voice_local_avail,
+                **tls_meta,
+            },
+            headers={'Cache-Control': 'no-store'},
+        )
+
     @app.post(prefix + '/logout')
     async def logout_device(request: Request, device=Depends(auth)):
         authorize_dispatch(request, device)
@@ -1006,6 +1189,10 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
         with suppress(Exception):
             if hub is not None and hasattr(hub, 'clear_device'):
                 hub.clear_device(device)
+        with suppress(Exception):
+            live_hub.close_device(device, 4401)
+        with suppress(Exception), _activity_sig_lock:
+            _activity_sig_by_device.pop(device, None)
         with suppress(Exception):
             if voice_inbox is not None and hasattr(voice_inbox, 'purge_device'):
                 voice_inbox.purge_device(device)
@@ -1131,17 +1318,22 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
         if getattr(request.state, 'bootstrap_rate_checked', False):
             return
         host = request.client.host if request.client else 'unknown'
+        path = request.url.path
+        is_device_auth = path in ('/mobile/v1/device-auth/challenges', '/mobile/v1/device-auth/exchanges')
+        bucket = device_auth_rate if is_device_auth else rate
+        cap = 90 if is_device_auth else 30
         now = time.monotonic()
-        if len(rate) > 256:
-            stale = [k for k, vals in rate.items() if not any(now - t < 60 for t in vals)]
+        if len(bucket) > 256:
+            stale = [k for k, vals in bucket.items() if not any(now - t < 60 for t in vals)]
             for k in stale:
-                rate.pop(k, None)
-            while len(rate) >= 1024:
-                rate.pop(next(iter(rate)), None)
-        entries = [t for t in rate.get(host, []) if now - t < 60]
-        if len(entries) >= 30:
-            raise HTTPException(429, 'bootstrap rate limit', headers={'Retry-After': '60'})
-        rate[host] = entries + [now]
+                bucket.pop(k, None)
+            while len(bucket) >= 1024:
+                bucket.pop(next(iter(bucket)), None)
+        entries = [t for t in bucket.get(host, []) if now - t < 60]
+        if len(entries) >= cap:
+            retry_after = max(1, int(60 - (now - entries[0])) + 1)
+            raise HTTPException(429, 'bootstrap rate limit', headers={'Retry-After': str(retry_after)})
+        bucket[host] = entries + [now]
 
     @app.post(prefix + '/pairings')
     async def pair(body: Pair, request: Request):
@@ -1174,9 +1366,12 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
     @app.post(prefix + '/device-auth/exchanges')
     async def device_exchange(body: DeviceExchange, request: Request):
         bootstrap_limit(request)
+        ttl_hdr = request.headers.get('x-hermes-token-ttl-support', '').strip()
+        req_ttl = 3600 if ttl_hdr == '3600' else None
         try:
             return store.device_keys.exchange(body.device_id, body.pairing_id, body.profile,
-                                              device_origin(request), body.challenge, body.signature)
+                                              device_origin(request), body.challenge, body.signature,
+                                              ttl=req_ttl)
         except DeviceRevoked:
             raise HTTPException(403, {'code': 'DEVICE_REVOKED'}) from None
 
@@ -1186,6 +1381,8 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
     async def lock_device_session(request: Request, device=Depends(auth)):
         authorize_dispatch(request, device)
         store.lock_device_session(device)
+        with suppress(Exception):
+            live_hub.close_device(device, 4401)
         return JSONResponse({'locked': True}, headers={'Cache-Control': 'no-store'})
 
     @app.post(prefix + '/device-auth/wake-token')
@@ -1571,8 +1768,17 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                             raise HTTPException(409, 'create request conflict')
                         return JSONResponse(json.loads(prior['result_json']), headers={'Cache-Control': 'no-store'})
                 try:
-                    created = await backend.create_local_profile(ref, req_id, title, authorize=current)
+                    import inspect as _inspect
+                    create_params = _inspect.signature(backend.create_local_profile).parameters
+                    if body.project_id is not None and 'project_id' not in create_params:
+                        raise HTTPException(409, {'code': 'BLOCKED_PROFILE_METHOD'})
+                    create_kwargs = {'authorize': current}
+                    if body.project_id is not None:
+                        create_kwargs['project_id'] = body.project_id
+                    created = await backend.create_local_profile(ref, req_id, title, **create_kwargs)
                 except PermissionError:
+                    raise
+                except HTTPException:
                     raise
                 except lp.LocalProfilesError as exc:
                     raise HTTPException(lp.ERROR_STATUS[exc.code], {'code': exc.code}) from None
@@ -1699,7 +1905,8 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
     @app.get(prefix + '/sessions/{identity:path}/view', include_in_schema=False)
     @app.get(prefix + '/sessions/{identity}/view')
     async def session_view(identity: str, request: Request, limit: int = Query(15, ge=1, le=15),
-                           cursor: str | None = Query(None, min_length=1), device=Depends(auth)):
+                           cursor: str | None = Query(None, min_length=1),
+                           compact_ops: bool = Query(False), device=Depends(auth)):
         if getattr(request.state, 'local_profile_ref', None) is not None:
             if '/' in identity:
                 # A literal slash in the ID arrived as %2F in ONE path segment.
@@ -1709,10 +1916,12 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                 if not raw.startswith(prefix_bytes) or not raw.endswith(suffix) or (
                         b'/' in raw[len(prefix_bytes):-len(suffix)]):
                     raise HTTPException(422, {'code': 'LOCAL_PROFILES_INVALID_REQUEST'})
-            params = {'session_id': identity, 'limit': limit}
+            params: dict[str, object] = {'session_id': identity, 'limit': limit}
             if cursor is not None:
                 params['cursor'] = cursor
-            if (set(request.query_params) - {'limit', 'cursor'}
+            if compact_ops:
+                params['compact_ops'] = True
+            if (set(request.query_params) - {'limit', 'cursor', 'compact_ops'}
                     or any(len(request.query_params.getlist(key)) != 1 for key in request.query_params)
                     or not lp.valid_addressed_params(lp.VIEW, params)):
                 raise HTTPException(422, {'code': 'LOCAL_PROFILES_INVALID_REQUEST'})
@@ -1749,6 +1958,113 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
         finally:
             current()
         return result
+
+    @app.get(prefix + '/sessions/{identity:path}/operations', include_in_schema=False)
+    @app.get(prefix + '/sessions/{identity}/operations')
+    async def session_operations(
+        identity: str,
+        request: Request,
+        from_row_id: str = Query(..., min_length=1, max_length=128),
+        to_row_id: str = Query(..., min_length=1, max_length=128),
+        offset: int = Query(0, ge=0, le=5000),
+        limit: int = Query(30, ge=1, le=100),
+        device=Depends(auth),
+    ):
+        ref = getattr(request.state, 'local_profile_ref', None)
+        if ref is None:
+            raise HTTPException(403, {'code': 'BLOCKED_PROFILE_ROUTE'})
+        if '/' in identity:
+            raw = request.scope.get('raw_path', b'')
+            prefix_bytes, suffix = b'/mobile/v1/sessions/', b'/operations'
+            if not raw.startswith(prefix_bytes) or not raw.endswith(suffix) or (
+                    b'/' in raw[len(prefix_bytes):-len(suffix)]):
+                raise HTTPException(422, {'code': 'LOCAL_PROFILES_INVALID_REQUEST'})
+        if (
+            set(request.query_params) - {'from_row_id', 'to_row_id', 'offset', 'limit'}
+            or any(len(request.query_params.getlist(key)) != 1 for key in request.query_params)
+            or any(ord(c) < 32 or ord(c) == 127 for c in from_row_id)
+            or any(ord(c) < 32 or ord(c) == 127 for c in to_row_id)
+        ):
+            raise HTTPException(422, {'code': 'LOCAL_PROFILES_INVALID_REQUEST'})
+        current = request.state.local_profile_authorize
+        ops_fn = getattr(backend, 'operations_local_profile', None)
+        if not callable(ops_fn):
+            raise HTTPException(404, {'code': 'LOCAL_PROFILES_INVALID_REQUEST'})
+        try:
+            current()
+            result = await ops_fn(
+                ref,
+                identity,
+                from_row_id=from_row_id,
+                to_row_id=to_row_id,
+                offset=offset,
+                limit=limit,
+                authorize=current,
+            )
+            current()
+        except PermissionError:
+            raise
+        except lp.LocalProfilesError as exc:
+            raise HTTPException(lp.ERROR_STATUS[exc.code], {'code': exc.code}) from None
+        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+    @app.get(prefix + '/sessions/{identity:path}/files', include_in_schema=False)
+    @app.get(prefix + '/sessions/{identity}/files')
+    async def session_files(identity: str, request: Request, device=Depends(auth)):
+        ref = getattr(request.state, 'local_profile_ref', None)
+        if ref is None:
+            raise HTTPException(403, {'code': 'BLOCKED_PROFILE_ROUTE'})
+        if '/' in identity:
+            raw = request.scope.get('raw_path', b'')
+            prefix_bytes, suffix = b'/mobile/v1/sessions/', b'/files'
+            if not raw.startswith(prefix_bytes) or not raw.endswith(suffix) or (
+                    b'/' in raw[len(prefix_bytes):-len(suffix)]):
+                raise HTTPException(422, {'code': 'LOCAL_PROFILES_INVALID_REQUEST'})
+        current = request.state.local_profile_authorize
+        try:
+            current()
+            if callable(getattr(backend, 'session_files_local_profile', None)):
+                scan_page = await backend.session_files_local_profile(ref, identity, authorize=current)
+            else:
+                scan_page = await local_read(request, lp.VIEW, {'session_id': identity, 'limit': 15})
+        except PermissionError:
+            raise
+        except lp.LocalProfilesError as exc:
+            raise HTTPException(lp.ERROR_STATUS[exc.code], {'code': exc.code}) from None
+        enriched = await asyncio.to_thread(
+            reply_media.enrich_view_page,
+            scan_page,
+            profile_ref=ref,
+            device_id=device,
+        )
+        files: list[dict] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for row in reversed(enriched.get('messages') or []):
+            if not isinstance(row, dict):
+                continue
+            dm = row.get('display_metadata')
+            refs = dm.get('reply_media') if isinstance(dm, dict) else None
+            if isinstance(refs, list):
+                for item in refs:
+                    if not isinstance(item, dict) or not item.get('media_id'):
+                        continue
+                    dk = (str(item.get('sha256') or ''), str(item.get('filename') or ''))
+                    if dk not in seen_keys:
+                        seen_keys.add(dk)
+                        files.append(item)
+        for reg_item in reply_media.list_session_files(ref, identity, device_id=device):
+            dk = (str(reg_item.get('sha256') or ''), str(reg_item.get('filename') or ''))
+            if dk not in seen_keys:
+                seen_keys.add(dk)
+                files.append(reg_item)
+        try:
+            current()
+        except lp.LocalProfilesError as exc:
+            raise HTTPException(lp.ERROR_STATUS[exc.code], {'code': exc.code}) from None
+        return JSONResponse(
+            {'session_id': identity, 'files': files, 'count': len(files)},
+            headers={'Cache-Control': 'no-store'},
+        )
 
     @app.get(prefix + '/sessions/{identity}/snapshot')
     async def snapshot(identity: str, request: Request, device=Depends(auth)):
@@ -1848,17 +2164,21 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
             raise HTTPException(422, 'Wymagany jest niepusty tekst; dla obrazu użyj „Załączony obraz.”')
         ref = getattr(request.state, 'local_profile_ref', None)
         if ref is not None:
-            if body.reply_to is not None or len(body.attachments) > 1:
+            if body.reply_to is not None:
                 raise HTTPException(409, {'code': 'BLOCKED_PROFILE_METHOD'})
+            if len(body.attachments) > 5:
+                raise HTTPException(422, {'code': 'TOO_MANY_ATTACHMENTS'})
+            if len(set(body.attachments)) != len(body.attachments):
+                raise HTTPException(422, {'code': 'DUPLICATE_ATTACHMENT'})
             current = request.state.local_profile_authorize
             try:
                 current()
             except lp.LocalProfilesError as exc:
                 raise HTTPException(lp.ERROR_STATUS[exc.code], {'code': exc.code}) from None
-            image_attachment = None
+            image_attachments: list[dict] = []
             submit_text = body.text
             att_ids = list(body.attachments)
-            pending_doc = None
+            pending_docs: list[tuple] = []
             fingerprint = digest(json.dumps(
                 {'profile_ref': ref, 'session_id': identity, 'text': body.text, 'attachments': att_ids},
                 sort_keys=True,
@@ -1895,39 +2215,47 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                         return JSONResponse(json.loads(prior['result_json']), headers={'Cache-Control': 'no-store'})
                 # Expired staging must not invalidate a matching, already-recorded submission.
                 if att_ids:
-                    aid = att_ids[0]
+                    import base64
+                    from .attachments import SUPPORTED_MIMES
                     with store.lock:
                         exists = store.db.execute(
                             "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='addressed_uploads_v1'"
                         ).fetchone()
-                        if exists:
-                            cols = {row['name'] for row in store.db.execute('PRAGMA table_info(addressed_uploads_v1)')}
-                            select_cols = 'profile_ref, session_id, mime, sha256, filename' if 'filename' in cols else 'profile_ref, session_id, mime, sha256'
-                            u_row = store.db.execute(
-                                f'SELECT {select_cols} FROM addressed_uploads_v1 WHERE artifact_id=? AND device=?',
-                                (aid, device),
-                            ).fetchone()
+                        cols = (
+                            {row['name'] for row in store.db.execute('PRAGMA table_info(addressed_uploads_v1)')}
+                            if exists
+                            else set()
+                        )
+                        select_cols = 'profile_ref, session_id, mime, sha256, filename' if 'filename' in cols else 'profile_ref, session_id, mime, sha256'
+                    for aid in att_ids:
+                        with store.lock:
+                            u_row = (
+                                store.db.execute(
+                                    f'SELECT {select_cols} FROM addressed_uploads_v1 WHERE artifact_id=? AND device=?',
+                                    (aid, device),
+                                ).fetchone()
+                                if exists
+                                else None
+                            )
+                        if u_row is None or u_row['profile_ref'] != ref or u_row['session_id'] != identity:
+                            raise HTTPException(404, 'attachment not found for this profile session')
+                        _, raw_bytes = staging.read(aid, device)
+                        if u_row['mime'] in ('image/png', 'image/jpeg'):
+                            ext = 'png' if u_row['mime'] == 'image/png' else 'jpg'
+                            img_idx = len(image_attachments) + 1
+                            fname = f'mobile.{ext}' if img_idx == 1 else f'mobile_{img_idx}.{ext}'
+                            image_attachments.append({
+                                'content_base64': base64.b64encode(raw_bytes).decode('ascii'),
+                                'filename': fname,
+                                'ext': ext,
+                            })
                         else:
-                            u_row = None
-                    if u_row is None or u_row['profile_ref'] != ref or u_row['session_id'] != identity:
-                        raise HTTPException(404, 'attachment not found for this profile session')
-                    _, raw_bytes = staging.read(aid, device)
-                    if u_row['mime'] in ('image/png', 'image/jpeg'):
-                        import base64
-                        ext = 'png' if u_row['mime'] == 'image/png' else 'jpg'
-                        image_attachment = {
-                            'content_base64': base64.b64encode(raw_bytes).decode('ascii'),
-                            'filename': 'mobile.' + ext,
-                            'ext': ext,
-                        }
-                    else:
-                        from .attachments import SUPPORTED_MIMES
-                        if u_row['mime'] not in SUPPORTED_MIMES:
-                            raise HTTPException(409, {'code': 'BLOCKED_PROFILE_METHOD'})
-                        raw_name = u_row['filename'] if 'filename' in u_row.keys() else ''
-                        pending_doc = (aid, raw_name, u_row['mime'], raw_bytes, u_row['sha256'])
-                # 2. Enforce expected_visible_head strictly (fail closed if view lookup unavailable).
-                if body.expected_visible_head is not None:
+                            if u_row['mime'] not in SUPPORTED_MIMES:
+                                raise HTTPException(409, {'code': 'BLOCKED_PROFILE_METHOD'})
+                            raw_name = u_row['filename'] if 'filename' in u_row.keys() else ''
+                            pending_docs.append((aid, raw_name, u_row['mime'], raw_bytes, u_row['sha256']))
+                # 2. Enforce expected_visible_head once (StockHermesBackend enforces it inside submit_local_profile with compact_ops=True).
+                if body.expected_visible_head is not None and not hasattr(backend, 'submit_local_profile'):
                     try:
                         if hasattr(backend, 'view_local_profile'):
                             head_page = await backend.view_local_profile(
@@ -1936,7 +2264,7 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                         elif hasattr(backend, 'read_local_profiles'):
                             head_page = await backend.read_local_profiles(
                                 lp.VIEW,
-                                {'session_id': identity, 'limit': 15},
+                                {'session_id': identity, 'limit': 15, 'compact_ops': True},
                                 profile_ref=ref,
                                 authorize=current,
                             )
@@ -1947,6 +2275,8 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                     live_vh = (head_page.get('window') or {}).get('visible_head') if isinstance(head_page, dict) else None
                     if live_vh is None or live_vh != body.expected_visible_head:
                         raise HTTPException(409, {'code': 'HISTORY_CHANGED_CONFLICT'})
+                staged_paths: list[Path] = []
+                materialized_aids: list[str] = []
                 with store.transaction() as db:
                     _ensure_addressed_intents_table(db)
                     prior = db.execute(
@@ -1960,37 +2290,45 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                                 or prior['session_id'] != identity):
                             raise HTTPException(409, 'submission payload conflict')
                         return JSONResponse(json.loads(prior['result_json']), headers={'Cache-Control': 'no-store'})
-                    staged_path = None
-                    if pending_doc is not None:
+                    if pending_docs:
                         from .attachments import (
                             format_attachment_prompt_block,
                             materialize_clean_attachment,
                         )
-                        p_aid, p_name, p_mime, p_bytes, p_sha = pending_doc
                         protected_mat_ids = _protected_materialized_artifact_ids(db)
                         try:
-                            staged_path = materialize_clean_attachment(
-                                staging.root.parent,
-                                ref,
-                                identity,
-                                p_aid,
-                                p_name,
-                                p_mime,
-                                p_bytes,
-                                p_sha,
-                                protected_artifact_ids=protected_mat_ids,
-                            )
-                        except ValueError as exc:
-                            if str(exc) == 'MATERIALIZED_QUOTA_EXCEEDED':
-                                raise HTTPException(507, 'materialized attachment quota exceeded') from None
-                            raise HTTPException(409, str(exc)) from None
-                        submit_text = body.text + format_attachment_prompt_block(
-                            staged_path.name.split('_', 1)[-1],
-                            p_mime,
-                            len(p_bytes),
-                            p_sha,
-                            staged_path,
-                        )
+                            for p_aid, p_name, p_mime, p_bytes, p_sha in pending_docs:
+                                spath = materialize_clean_attachment(
+                                    staging.root.parent,
+                                    ref,
+                                    identity,
+                                    p_aid,
+                                    p_name,
+                                    p_mime,
+                                    p_bytes,
+                                    p_sha,
+                                    protected_artifact_ids=protected_mat_ids | set(materialized_aids),
+                                )
+                                staged_paths.append(spath)
+                                materialized_aids.append(p_aid)
+                                submit_text += format_attachment_prompt_block(
+                                    spath.name.split('_', 1)[-1],
+                                    p_mime,
+                                    len(p_bytes),
+                                    p_sha,
+                                    spath,
+                                )
+                        except Exception as exc:
+                            for sp in staged_paths:
+                                with suppress(OSError):
+                                    sp.unlink(missing_ok=True)
+                            if isinstance(exc, ValueError):
+                                if str(exc) == 'MATERIALIZED_QUOTA_EXCEEDED':
+                                    raise HTTPException(507, 'materialized attachment quota exceeded') from None
+                                raise HTTPException(409, str(exc)) from None
+                            if isinstance(exc, OSError):
+                                raise HTTPException(500, 'attachment staging failed') from None
+                            raise
                         db.execute(
                             'CREATE TABLE IF NOT EXISTS materialized_attachments_v1 '
                             '(device TEXT NOT NULL, artifact_id TEXT NOT NULL, submission_id TEXT, PRIMARY KEY(device, artifact_id))'
@@ -1998,14 +2336,15 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                         mat_cols = {r['name'] for r in db.execute('PRAGMA table_info(materialized_attachments_v1)')}
                         if 'submission_id' not in mat_cols:
                             db.execute('ALTER TABLE materialized_attachments_v1 ADD COLUMN submission_id TEXT')
-                        db.execute(
-                            'INSERT OR REPLACE INTO materialized_attachments_v1(device, artifact_id, submission_id) VALUES(?, ?, ?)',
-                            (device, p_aid, body.submission_id),
-                        )
-                        db.execute(
-                            "UPDATE artifacts SET lifecycle='submitted' WHERE id=? AND device=?",
-                            (p_aid, device),
-                        )
+                        for p_aid in materialized_aids:
+                            db.execute(
+                                'INSERT OR REPLACE INTO materialized_attachments_v1(device, artifact_id, submission_id) VALUES(?, ?, ?)',
+                                (device, p_aid, body.submission_id),
+                            )
+                            db.execute(
+                                "UPDATE artifacts SET lifecycle='submitted' WHERE id=? AND device=?",
+                                (p_aid, device),
+                            )
                     now_ts = time.time()
                     db.execute(
                         'INSERT INTO addressed_text_intents_v1 '
@@ -2018,32 +2357,43 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                 def _rollback_pre_rpc_submit() -> None:
                     if dispatch_state['dispatched']:
                         return
-                    if staged_path is not None:
+                    for sp in staged_paths:
                         with suppress(OSError):
-                            staged_path.unlink(missing_ok=True)
+                            sp.unlink(missing_ok=True)
                     with suppress(Exception), store.transaction() as db:
-                        if pending_doc is not None:
-                            db.execute(
-                                "UPDATE artifacts SET lifecycle='staged' WHERE id=? AND device=? AND lifecycle='submitted'",
-                                (pending_doc[0], device),
-                            )
+                        if materialized_aids:
                             exists = db.execute(
                                 "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='materialized_attachments_v1'"
                             ).fetchone()
-                            if exists:
+                            for m_aid in materialized_aids:
                                 db.execute(
-                                    'DELETE FROM materialized_attachments_v1 WHERE device=? AND artifact_id=?',
-                                    (device, pending_doc[0]),
+                                    "UPDATE artifacts SET lifecycle='staged' WHERE id=? AND device=? AND lifecycle='submitted'",
+                                    (m_aid, device),
                                 )
+                                if exists:
+                                    db.execute(
+                                        'DELETE FROM materialized_attachments_v1 WHERE device=? AND artifact_id=?',
+                                        (device, m_aid),
+                                    )
                         db.execute(
                             'DELETE FROM addressed_text_intents_v1 WHERE device=? AND submission_id=? AND fingerprint=?',
                             (device, body.submission_id, fingerprint),
                         )
 
-                submit_kwargs = {'authorize': current, 'image_attachment': image_attachment}
+                import inspect as _inspect
+                submit_params = _inspect.signature(backend.submit_local_profile).parameters
+                submit_kwargs: dict[str, object] = {'authorize': current}
+                if 'image_attachments' in submit_params:
+                    if image_attachments:
+                        submit_kwargs['image_attachments'] = image_attachments
+                    elif 'image_attachment' in submit_params:
+                        submit_kwargs['image_attachment'] = None
+                else:
+                    if len(image_attachments) > 1:
+                        _rollback_pre_rpc_submit()
+                        raise HTTPException(409, {'code': 'BLOCKED_PROFILE_METHOD'})
+                    submit_kwargs['image_attachment'] = image_attachments[0] if image_attachments else None
                 try:
-                    import inspect as _inspect
-                    submit_params = _inspect.signature(backend.submit_local_profile).parameters
                     if '_dispatch_state' in submit_params:
                         submit_kwargs['_dispatch_state'] = dispatch_state
                     if body.expected_visible_head is not None and 'expected_visible_head' in submit_params:
@@ -3125,6 +3475,24 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
             reply_media.sync_profile_media_roots(pm_fn())
     push_test_rate: dict[str, list[float]] = {}
 
+    @app.get(prefix + '/projects')
+    async def get_profile_projects(request: Request, device=Depends(auth)):
+        ref = getattr(request.state, 'local_profile_ref', None)
+        if ref is None:
+            raise HTTPException(409, {'code': 'BLOCKED_PROFILE_METHOD'})
+        current = request.state.local_profile_authorize
+        try:
+            current()
+            if callable(getattr(backend, 'list_projects_local_profile', None)):
+                result = await backend.list_projects_local_profile(ref, authorize=current)
+            else:
+                result = {'profile_ref': ref, 'projects': []}
+        except PermissionError:
+            raise
+        except lp.LocalProfilesError as exc:
+            raise HTTPException(lp.ERROR_STATUS[exc.code], {'code': exc.code}) from None
+        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
     @app.get(prefix + '/skills')
     async def get_profile_skills(request: Request, session_id: str | None = None, device=Depends(auth)):
         ref = getattr(request.state, 'local_profile_ref', None)
@@ -3157,8 +3525,10 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
             entry, data = await asyncio.to_thread(
                 reply_media.read, media_id, profile_ref=ref, device_id=device,
             )
+        except ReplyMediaError as exc:
+            raise HTTPException(exc.status_code, {'code': exc.code}) from None
         except (KeyError, OSError):
-            raise HTTPException(404, 'reply media not found') from None
+            raise HTTPException(404, {'code': 'MEDIA_NOT_FOUND'}) from None
         try:
             current()
         except PermissionError:
@@ -3271,7 +3641,8 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                 payload, grant_rev = item if isinstance(item, tuple) else (item, None)
                 if not _grant_allows(grant_rev):
                     continue
-                await websocket.send_text(json.dumps(payload, separators=(',', ':')))
+                async with asyncio.timeout(10.0):
+                    await websocket.send_text(json.dumps(payload, separators=(',', ':')))
             if backlog_revoked:
                 return
             receiver = asyncio.create_task(websocket.receive())
@@ -3300,13 +3671,15 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
                         break
                     payload, grant_rev = item if isinstance(item, tuple) else (item, None)
                     if _grant_allows(grant_rev):
-                        await websocket.send_text(json.dumps(payload, separators=(',', ':')))
+                        async with asyncio.timeout(10.0):
+                            await websocket.send_text(json.dumps(payload, separators=(',', ':')))
                 elif not done:
                     getter.cancel()
                     with suppress(asyncio.CancelledError):
                         await getter
                     getter = None
-                    await websocket.send_text('{"type":"ping"}')
+                    async with asyncio.timeout(10.0):
+                        await websocket.send_text('{"type":"ping"}')
                 else:
                     getter.cancel()
                     with suppress(asyncio.CancelledError):
@@ -3381,6 +3754,155 @@ def create_app(store, backend=None, files_root=None, *, allow_loopback_http=Fals
             session_id='app-update',
             artifact_id=meta['apk_sha256'][:16],
         )
+
+    @app.websocket(prefix + '/live')
+    async def live_stream(websocket: WebSocket):
+        if websocket.url.scheme != 'wss' and not (
+            allow_loopback_http and (websocket.url.hostname or '') in ('127.0.0.1', 'localhost', '::1')
+        ):
+            await websocket.close(code=4403)
+            return
+        headers = websocket.scope.get('headers') or ()
+        if lp.HEADER in websocket.headers or any(k.lower() == b'origin' for k, _ in headers):
+            await websocket.close(code=4403)
+            return
+        value = websocket.headers.get('authorization', '')
+        if not value.startswith('Bearer '):
+            await websocket.close(code=4401)
+            return
+        token = value[7:]
+        if token.startswith('wk1_'):
+            await websocket.close(code=4403)
+            return
+        try:
+            device = store.authenticate(token)
+        except PermissionError:
+            await websocket.close(code=4401)
+            return
+        lp_pc = getattr(backend, 'local_profiles_pc', None)
+        grant_rev = store.local_profiles_revision(device, lp_pc) if lp_pc else None
+        if grant_rev is None or getattr(backend, 'local_profiles_available', None) is not True:
+            await websocket.close(code=4403)
+            return
+        await websocket.accept()
+        queue, set_target, unsubscribe = live_hub.subscribe(device)
+        receiver = getter = None
+        code = 1000
+        last_auth_check_mono = time.monotonic()
+        try:
+            receiver = asyncio.create_task(websocket.receive())
+            while True:
+                getter = asyncio.create_task(queue.get())
+                done, _ = await asyncio.wait(
+                    {receiver, getter}, timeout=25.0, return_when=asyncio.FIRST_COMPLETED,
+                )
+                now_mono = time.monotonic()
+                # Check SQLite auth at least every 1.0s (and on every client control frame or timeout);
+                # immediate lock/logout/revoke already injects ('__close__', 4401) synchronously.
+                if (receiver in done) or (not done) or (now_mono - last_auth_check_mono >= 1.0):
+                    try:
+                        if store.authenticate(token) != device:
+                            code = 4401
+                            break
+                    except PermissionError:
+                        code = 4401
+                        break
+                    if store.local_profiles_revision(device, lp_pc) != grant_rev:
+                        code = 4403
+                        break
+                    last_auth_check_mono = now_mono
+                if receiver in done:
+                    message = receiver.result()
+                    if message.get('type') == 'websocket.disconnect':
+                        break
+                    raw_txt = message.get('text')
+                    if isinstance(raw_txt, str) and len(raw_txt) <= 2048:
+                        with suppress(ValueError, TypeError):
+                            ctrl = json.loads(raw_txt)
+                            if isinstance(ctrl, dict):
+                                ctype = ctrl.get('type')
+                                if ctype in ('subscribe', 'resync'):
+                                    p_ref = ctrl.get('profile_ref')
+                                    s_id = ctrl.get('session_id')
+                                    if isinstance(p_ref, str) and lp.valid_ref(p_ref) and lp.literal(s_id):
+                                        if ctype == 'subscribe':
+                                            set_target(p_ref, s_id)
+                                        snap_fn = getattr(backend, 'get_live_session_snapshot', None)
+                                        if callable(snap_fn):
+                                            for snap_ev in snap_fn(p_ref, s_id):
+                                                async with asyncio.timeout(10.0):
+                                                    await websocket.send_text(
+                                                        json.dumps(snap_ev, separators=(',', ':'), ensure_ascii=False)
+                                                    )
+                                elif ctype == 'unsubscribe':
+                                    set_target(None, None)
+                                elif ctype == 'ping':
+                                    async with asyncio.timeout(10.0):
+                                        await websocket.send_text('{"type":"pong"}')
+                    receiver = asyncio.create_task(websocket.receive())
+                if getter in done:
+                    item = getter.result()
+                    getter = None
+                    if isinstance(item, tuple) and len(item) == 2 and item[0] == '__close__':
+                        code = int(item[1])
+                        break
+                    if isinstance(item, dict):
+                        async with asyncio.timeout(10.0):
+                            await websocket.send_text(json.dumps(item, separators=(',', ':'), ensure_ascii=False))
+                elif not done:
+                    getter.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await getter
+                    getter = None
+                    async with asyncio.timeout(10.0):
+                        await websocket.send_text('{"type":"ping"}')
+                else:
+                    getter.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await getter
+                    getter = None
+        except Exception:
+            code = 1011 if code == 1000 else code
+        finally:
+            unsubscribe()
+            for task in (receiver, getter):
+                if task is not None:
+                    task.cancel()
+                    with suppress(BaseException):
+                        await task
+            with suppress(Exception):
+                await websocket.close(code=code)
+
+    wake_active_rate: dict[str, list[float]] = {}
+
+    @app.get(prefix + '/wake-active-sessions')
+    async def wake_active_sessions(request: Request):
+        clen = request.headers.get('content-length')
+        if (
+            request.headers.get('transfer-encoding')
+            or (clen and clen.strip() not in ('0', ''))
+            or bool(getattr(request, '_body', b''))
+        ):
+            raise HTTPException(400, {'code': 'WAKE_ACTIVE_BODY_FORBIDDEN'})
+        wake_tok = getattr(request.state, 'wake_preview_token', None)
+        device = getattr(request.state, 'wake_preview_device', None)
+        if device is None:
+            device = await auth(request)
+            authorize_dispatch(request, device)
+        else:
+            try:
+                if not wake_tok or store.authenticate_wake(wake_tok) != device:
+                    raise HTTPException(401, 'unauthorized')
+            except PermissionError:
+                raise HTTPException(401, 'unauthorized') from None
+        _check_sliding_rate(wake_active_rate, device, 120, {'code': 'WAKE_ACTIVE_RATE_LIMITED'})
+        if not getattr(backend, 'local_profiles_available', False):
+            return JSONResponse({'sessions': []}, headers={'Cache-Control': 'no-store'})
+        cur_rev = store.local_profiles_revision(device, backend.local_profiles_pc)
+        if cur_rev is None:
+            raise HTTPException(403, {'code': 'LOCAL_PROFILES_GRANT_REQUIRED'})
+        sessions_list = _filter_non_sealed_active_sessions(device)
+        return JSONResponse({'sessions': sessions_list}, headers={'Cache-Control': 'no-store'})
 
     wake_preview_rate: dict[str, list[float]] = {}
 

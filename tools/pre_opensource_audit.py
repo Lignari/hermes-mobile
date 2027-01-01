@@ -32,9 +32,9 @@ _BRIDGE_MODULES = (
     '__init__', 'admission', 'api', 'app_updates', 'artifact_http', 'attachments', 'backend_features',
     'channel_config', 'cli', 'desktop_app', 'device_auth', 'documents', 'export_cli', 'export_control',
     'exports', 'feature_api', 'feature_contracts', 'hermes_adapter', 'images', 'installation_options',
-    'lifecycle', 'local_profiles', 'mobile_delivery', 'mobile_view', 'notifications', 'polish_tts',
+    'lifecycle', 'live_stream', 'local_profiles', 'mobile_delivery', 'mobile_view', 'notifications', 'polish_tts',
     'receipts', 'reply_media', 'secrets', 'session_metadata_gate', 'signal_contract', 'staging',
-    'stock_backend', 'stock_control', 'store', 'transcript', 'uploads', 'v4_features', 'view_projection',
+    'stock_backend', 'stock_control', 'store', 'tls_info', 'transcript', 'uploads', 'v4_features', 'view_projection',
     'voice_http', 'voice_inbox', 'voice_providers', 'voice_studio', 'voice_studio_worker',
 )
 INSTALLER_FILES = (

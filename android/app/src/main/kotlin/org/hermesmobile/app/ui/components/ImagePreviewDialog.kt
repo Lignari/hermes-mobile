@@ -63,6 +63,11 @@ internal fun ImagePreviewDialog(
     sourceKey: ProfileConversationKey? = null,
     exportImage: suspend (Context, PendingExportKind, Bitmap, String, ExportGrantToken) -> Result<String?> =
         MediaShareActions::exportImage,
+    rawBytes: ByteArray? = null,
+    rawMime: String? = null,
+    filename: String = MediaShareActions.IMAGE_EXPORT_NAME,
+    exportImageBytes: suspend (Context, PendingExportKind, ByteArray, String, String, ExportGrantToken) -> Result<String?> =
+        MediaShareActions::exportImageBytes,
 ) {
     if (bitmap == null && error == null) return
     val context = LocalContext.current
@@ -88,15 +93,21 @@ internal fun ImagePreviewDialog(
         val image = bitmap ?: return
         val key = sourceKey ?: return
         if (exportJob != null || !currentAllowExport) return
-        val filename = MediaShareActions.IMAGE_EXPORT_NAME
-        pendingExport = PendingExportRequest(kind, filename) {
+        val targetFilename = filename.ifBlank { MediaShareActions.IMAGE_EXPORT_NAME }
+        pendingExport = PendingExportRequest(kind, targetFilename) {
             if (!currentAllowExport || exportJob != null) return@PendingExportRequest
             val guard = ExportGrantGate.captureToken(key.profileRef, "${key.profileRef}|${key.sessionId}")
                 ?: return@PendingExportRequest
             actionStatus = null
             exportJob = scope.launch {
                 try {
-                    val result = withContext(Dispatchers.IO) { exportImage(context, kind, image, filename, guard) }
+                    val result = withContext(Dispatchers.IO) {
+                        if (rawBytes != null && rawBytes.isNotEmpty()) {
+                            exportImageBytes(context, kind, rawBytes, rawMime ?: "image/png", targetFilename, guard)
+                        } else {
+                            exportImage(context, kind, image, targetFilename, guard)
+                        }
+                    }
                     if (currentAllowExport) {
                         actionStatus = result.getOrElse {
                             if (kind == PendingExportKind.SHARE) shareFailedText else saveFailedText

@@ -97,8 +97,10 @@ internal fun VoiceWaveformCanvas(
     barColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     activeColor: Color = MaterialTheme.colorScheme.onSurface,
     barCount: Int = 56,
+    liveLevelProvider: (() -> Float)? = null,
 ) {
     val currentLevel by rememberUpdatedState(liveLevel.coerceIn(0f, 1f))
+    val currentProvider by rememberUpdatedState(liveLevelProvider)
     val history = remember(barCount) { FloatArray(barCount) { 0f } }
     var frameTick by remember { mutableLongStateOf(0L) }
 
@@ -108,7 +110,7 @@ internal fun VoiceWaveformCanvas(
         var phase = 0f
         while (true) {
             withFrameNanos { frameNanos ->
-                val target = currentLevel
+                val target = (currentProvider?.invoke() ?: currentLevel).coerceIn(0f, 1f)
                 // Responsive attack (0.36) when voice starts, silky release (0.13) when quiet
                 val alpha = if (target > envelope) 0.36f else 0.13f
                 envelope += (target - envelope) * alpha
@@ -200,6 +202,8 @@ internal fun CodexRecordingBar(
     isPaused: Boolean = false,
     pauseReason: String? = null,
     onResume: (() -> Unit)? = null,
+    elapsedMsProvider: (() -> Long)? = null,
+    liveLevelProvider: (() -> Float)? = null,
 ) {
     val pulse by rememberInfiniteTransition(label = "recPulse").animateFloat(
         initialValue = 0.30f,
@@ -246,7 +250,7 @@ internal fun CodexRecordingBar(
                         ),
                 )
                 Text(
-                    formatRecordingTime(elapsedMs),
+                    formatRecordingTime(elapsedMsProvider?.invoke() ?: elapsedMs),
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                     color = colors.onSurface,
                 )
@@ -287,6 +291,7 @@ internal fun CodexRecordingBar(
                 // 60 FPS smooth Codex waveform
                 VoiceWaveformCanvas(
                     liveLevel = liveLevel,
+                    liveLevelProvider = liveLevelProvider,
                     modifier = Modifier.weight(1f).height(36.dp),
                 )
             }
@@ -320,6 +325,7 @@ internal fun CodexRecordingBar(
 }
 
 /** Hands-free Live Voice Chat bar (local VAD -> PC STT -> Hermes -> PC TTS auto-play loop + optional FGS). */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun LiveVoiceChatBar(
     phase: LiveVoicePhase,
@@ -342,6 +348,11 @@ internal fun LiveVoiceChatBar(
     awaitingManualConfirm: Boolean = false,
     onConfirmPendingManual: () -> Unit = {},
     onDiscardPendingManual: () -> Unit = {},
+    onToggleLocalVad: () -> Unit = {},
+    overlayEnabled: Boolean = false,
+    onRequestOverlayPermission: (() -> Unit)? = null,
+    elapsedMsProvider: (() -> Long)? = null,
+    liveLevelProvider: (() -> Float)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val providerTag = when {
@@ -350,7 +361,7 @@ internal fun LiveVoiceChatBar(
         else -> tr(R.string.live_provider_local, providerLabel)
     }
     val phaseLabel = when (phase) {
-        LiveVoicePhase.LISTENING -> tr(R.string.live_listening, formatRecordingTime(elapsedMs))
+        LiveVoicePhase.LISTENING -> tr(R.string.live_listening, formatRecordingTime(elapsedMsProvider?.invoke() ?: elapsedMs))
         LiveVoicePhase.TRANSCRIBING -> tr(R.string.live_transcribing, providerTag)
         LiveVoicePhase.THINKING -> tr(R.string.live_thinking)
         LiveVoicePhase.SPEAKING -> tr(R.string.live_speaking, providerTag)
@@ -395,7 +406,11 @@ internal fun LiveVoiceChatBar(
                 TextButton(onClick = onClose) { Text(tr(R.string.live_end)) }
             }
             if (phase == LiveVoicePhase.LISTENING) {
-                VoiceWaveformCanvas(liveLevel = liveLevel, modifier = Modifier.fillMaxWidth().height(36.dp))
+                VoiceWaveformCanvas(
+                    liveLevel = liveLevel,
+                    liveLevelProvider = liveLevelProvider,
+                    modifier = Modifier.fillMaxWidth().height(36.dp),
+                )
                 if (localVadEnabled) {
                     if (vadSilenceProgress > 0f) {
                         LinearProgressIndicator(
@@ -421,10 +436,10 @@ internal fun LiveVoiceChatBar(
                     color = if (error != null) colors.error else colors.onSurfaceVariant,
                 )
             }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 FilterChip(
                     selected = backgroundFgsEnabled,
@@ -432,6 +447,26 @@ internal fun LiveVoiceChatBar(
                     modifier = Modifier.testTag("LiveVoiceFgsToggle"),
                     label = { Text(if (backgroundFgsEnabled) tr(R.string.live_fgs_on) else tr(R.string.live_fgs), fontSize = 11.sp) },
                 )
+                FilterChip(
+                    selected = localVadEnabled,
+                    onClick = onToggleLocalVad,
+                    modifier = Modifier.testTag("LiveVoiceVadToggle"),
+                    label = { Text(if (localVadEnabled) tr(R.string.live_vad_auto) else tr(R.string.live_vad_manual), fontSize = 11.sp) },
+                )
+                if (onRequestOverlayPermission != null) {
+                    FilterChip(
+                        selected = overlayEnabled,
+                        onClick = onRequestOverlayPermission,
+                        modifier = Modifier.testTag("LiveVoiceOverlayChip"),
+                        label = { Text(if (overlayEnabled) tr(R.string.live_overlay_chip_on) else tr(R.string.live_overlay_chip), fontSize = 11.sp) },
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (phase == LiveVoicePhase.PAUSED && awaitingManualConfirm) {
                         OutlinedButton(

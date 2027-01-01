@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -62,6 +63,7 @@ import org.hermesmobile.app.data.LocalProfile
 import org.hermesmobile.app.data.ProfileConversation
 import org.hermesmobile.app.data.ProfileConversationKey
 import org.hermesmobile.app.data.ProfileConversationSorter
+import org.hermesmobile.app.data.ProfileProjectOption
 import org.hermesmobile.app.data.ProfileReadState
 import org.hermesmobile.app.ui.AccentSelection
 import org.hermesmobile.app.ui.ActiveChatAccent
@@ -212,9 +214,11 @@ internal fun ColumnScope.ProfileConversationListBody(
     onDismissCreateError: () -> Unit = {},
     onRetryCreate: () -> Unit = {},
     privateProfiles: Set<String> = emptySet(),
+    searchFocusRequester: FocusRequester? = null,
 ) {
     val language = LocalAppLanguage.current
     var selectedProject by remember { mutableStateOf<String?>(null) }
+    var activeOnly by remember { mutableStateOf(false) }
     var actionTarget by remember { mutableStateOf<ProfileConversation?>(null) }
     var renaming by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
@@ -231,7 +235,23 @@ internal fun ColumnScope.ProfileConversationListBody(
         search = search,
         onSearch = onSearchChange,
         sealed = (filter?.ref in privateProfiles) || (filter == null && privateProfiles.isNotEmpty()),
+        searchFocusRequester = searchFocusRequester,
     )
+    fun isActiveOrNeedsAttention(row: ProfileConversation): Boolean {
+        val openActive = row.key == state.chat?.key && (
+            state.chat.executionState == "running" ||
+                state.chat.pendingApprovals.isNotEmpty() ||
+                state.chat.pendingClarifies.isNotEmpty()
+            )
+        return row.isRunning() || row.pendingCount() > 0 || row.isUnread() || openActive
+    }
+    val activeFilterCount = remember(state.rows, state.chat, profiles, filter?.ref) {
+        state.rows.count { row ->
+            row.key.profileRef in profiles &&
+                (filter == null || filter.ref == row.key.profileRef) &&
+                isActiveOrNeedsAttention(row)
+        }
+    }
     if (state.catalog.isNotEmpty()) {
         LazyRow(
             modifier = Modifier
@@ -241,6 +261,19 @@ internal fun ColumnScope.ProfileConversationListBody(
                 .testTag("ProfileFilterRow"),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            item(key = "filter-active") {
+                val activeLabel = if (activeFilterCount > 0) {
+                    "${tr(R.string.list_filter_active)} ($activeFilterCount)"
+                } else {
+                    tr(R.string.list_filter_active)
+                }
+                FilterChip(
+                    selected = activeOnly,
+                    onClick = { activeOnly = !activeOnly },
+                    label = { Text(activeLabel, maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("ActiveFilterChip"),
+                )
+            }
             item(key = "profile-all") {
                 FilterChip(
                     selected = filter == null,
@@ -355,18 +388,31 @@ internal fun ColumnScope.ProfileConversationListBody(
                 }
             }
         }
-        val matching = ProfileConversationSorter.sort(
-            profileRows.filter { row ->
-                val projectMatch = when (effectiveSelectedProject) {
-                    null -> true
-                    "" -> row.projectName() == null
-                    else -> row.projectName() == effectiveSelectedProject
-                }
-                projectMatch && (search.isBlank() || row.metadata.optString("title").contains(search, ignoreCase = true))
-            },
-        )
-        val pinnedRows = matching.filter { it.isPinned() }
-        val recentRows = matching.filterNot { it.isPinned() }
+        val listContext = androidx.compose.ui.platform.LocalContext.current
+        val reducedMotion = remember(listContext) {
+            runCatching {
+                android.provider.Settings.Global.getFloat(
+                    listContext.contentResolver,
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ) <= 0f
+            }.getOrDefault(true)
+        }
+        val matching = remember(profileRows, effectiveSelectedProject, activeOnly, search) {
+            ProfileConversationSorter.sort(
+                profileRows.filter { row ->
+                    val projectMatch = when (effectiveSelectedProject) {
+                        null -> true
+                        "" -> row.projectName() == null
+                        else -> row.projectName() == effectiveSelectedProject
+                    }
+                    val activeMatch = !activeOnly || isActiveOrNeedsAttention(row)
+                    projectMatch && activeMatch && (search.isBlank() || row.metadata.optString("title").contains(search, ignoreCase = true))
+                },
+            )
+        }
+        val pinnedRows = remember(matching) { matching.filter { it.isPinned() } }
+        val recentRows = remember(matching) { matching.filterNot { it.isPinned() } }
         if (state.catalogUnavailable) {
             Text(
                 state.networkError ?: tr(R.string.list_offline_cached),
@@ -399,6 +445,7 @@ internal fun ColumnScope.ProfileConversationListBody(
                 activeAnimation = activeAnimation,
                 light = light,
                 accentSelection = accentSelection,
+                reducedMotionOverride = reducedMotion,
             ) {
                 onRowClick(row.key)
             }
@@ -479,11 +526,11 @@ internal fun ColumnScope.ProfileConversationListBody(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                if (search.isBlank() && selectedProject == null) tr(R.string.list_empty) else tr(R.string.list_no_results),
+                                if (search.isBlank() && selectedProject == null && !activeOnly) tr(R.string.list_empty) else tr(R.string.list_no_results),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                if (search.isBlank() && selectedProject == null) tr(R.string.list_empty_hint) else tr(R.string.list_no_results_hint),
+                                if (search.isBlank() && selectedProject == null && !activeOnly) tr(R.string.list_empty_hint) else tr(R.string.list_no_results_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -582,8 +629,17 @@ internal fun NewSessionDialog(
     onCreate: (String, String) -> Unit,
     onDismiss: () -> Unit,
     privateProfiles: Set<String> = emptySet(),
+    projects: List<ProfileProjectOption> = emptyList(),
+    onLoadProjects: (String) -> Unit = {},
+    onCreateInProject: ((String, String, String?) -> Unit)? = null,
 ) {
     val validTitle = titleFits(newTitle, CREATE_TITLE_LIMIT)
+    var selectedProjectId by remember(target?.ref) { mutableStateOf<String?>(null) }
+    LaunchedEffect(target?.ref) {
+        if (target != null && state.writesEnabled) {
+            onLoadProjects(target.ref)
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (target == null) tr(R.string.newconv_pick_profile) else tr(R.string.newconv_title, target.label)) },
@@ -614,6 +670,34 @@ internal fun NewSessionDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        if (projects.isNotEmpty()) {
+                            Text(
+                                tr(R.string.newconv_project_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth().testTag("NewSessionProjectsRow"),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                item(key = "newconv-proj-none") {
+                                    FilterChip(
+                                        selected = selectedProjectId == null,
+                                        onClick = { selectedProjectId = null },
+                                        label = { Text(tr(R.string.newconv_project_none), maxLines = 1) },
+                                        modifier = Modifier.testTag("NewSessionProjectChip_none"),
+                                    )
+                                }
+                                items(projects, key = { "newconv-proj-${it.projectId}" }) { proj ->
+                                    FilterChip(
+                                        selected = selectedProjectId == proj.projectId,
+                                        onClick = { selectedProjectId = if (selectedProjectId == proj.projectId) null else proj.projectId },
+                                        label = { Text(proj.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.testTag("NewSessionProjectChip_${proj.projectId}"),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -631,7 +715,14 @@ internal fun NewSessionDialog(
             if (target != null && state.writesEnabled) {
                 Button(
                     enabled = validTitle && !state.creating,
-                    onClick = { onCreate(target.ref, newTitle) },
+                    onClick = {
+                        if (onCreateInProject != null) {
+                            onCreateInProject(target.ref, newTitle, selectedProjectId)
+                        } else {
+                            onCreate(target.ref, newTitle)
+                        }
+                    },
+                    modifier = Modifier.testTag("NewSessionConfirmButton"),
                 ) { Text(tr(R.string.newconv_create)) }
             } else {
                 TextButton(onClick = onDismiss) { Text(tr(R.string.action_close)) }

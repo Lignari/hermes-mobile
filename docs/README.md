@@ -13,3 +13,14 @@ The app runs permanently in **Hardware Vault (`Sejf Sprzętowy`)** mode (biometr
 | [../bridge/README.md](../bridge/README.md) | PC Bridge technical documentation (`backend_mode: "stock"`, SQLite schema v6, `--follow-hermes`, OTA v2/v3 + AXML verification, and CLI commands). |
 | [../SECURITY.md](../SECURITY.md) | Vulnerability disclosure policy and security architecture / trust boundaries. |
 | [../LICENSE](../LICENSE) | Project licence (Apache License 2.0). |
+
+## Architecture & Product Specifications (SSOT, Polish)
+
+| Document | Scope |
+|---|---|
+| [PRD.md](PRD.md) | Canonical product requirements contract (`FR-001`–`FR-065`, `NFR-001`–`NFR-018`) and Pre-Open-Source Gate. |
+| [PLAN_AGENTOWY.md](PLAN_AGENTOWY.md) | Sprint roadmap (`Sprint A–I`), including the planned **Sprint I (`v1.1.0`)** Remote Workstation & Tablet Edition work block. |
+| [TECH_STACK.md](TECH_STACK.md) | Technical architecture, `/mobile/v1` HTTP/WSS contract, security boundaries, and Stock Hermes integration. |
+| [UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md) | Canonical UI/UX visual, typography, tablet Split View, operations, and localization specification. |
+| [ODBIOR.md](ODBIOR.md) | Acceptance test matrix (`T-001`–`T-137`), Polish TTS corpus, and pre-travel L3/L4 readiness checklist. |
+| [operations/stan-integracji.md](operations/stan-integracji.md) | Verified release log (`v1.0.0` / `v1.0.1`) and current integration status. |

@@ -145,6 +145,33 @@ class MobilePushPrivacyTest {
         assertEquals("approval", parsed.kind)
         assertEquals(1780000000123L, parsed.seq)
         assertNotNull(frame("""{"wake":"1","kind":"test"}"""))
+        assertNotNull(frame("""{"wake":"1","kind":"activity","seq":1780000000124}"""))
+    }
+
+    @Test fun activeSessionsInboxNotificationExcludesSealedAndCancelsWhenEmpty() {
+        paired(false); consent(); wakeToken(true)
+        val normalRef = "lp-11111111-2222-3333-4444-555555555555"
+        val sealedRef = "lp-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val raw = """
+            {"sessions":[
+              {"profile_ref":"$normalRef","profile_label":"Work","session_id":"s-1","chat_title":"Deploy API","state":"running","active_tool":"terminal","needs_input":false,"pending_count":0},
+              {"profile_ref":"$sealedRef","profile_label":"Vault","session_id":"s-2","chat_title":"Secret","state":"waiting_approval","active_tool":"terminal","needs_input":true,"pending_count":1}
+            ]}
+        """.trimIndent()
+        val parsed = MobilePush.parseSafeActiveSessions(raw, localSealedProfiles = setOf(sealedRef))
+        assertEquals(1, parsed.size)
+        assertEquals(normalRef, parsed.single().profileRef)
+
+        val manager = app.getSystemService(NotificationManager::class.java)
+        MobilePush.updateActiveChatsNotification(app, parsed)
+        val activeNotif = shadowOf(manager).getNotification(MobilePush.ACTIVE_CHATS_NOTIFICATION_ID)
+        assertNotNull(activeNotif)
+        assertTrue(activeNotif!!.extras.getString(android.app.Notification.EXTRA_TEXT).orEmpty().contains("Deploy API"))
+        assertNotNull(activeNotif.publicVersion)
+        assertEquals("Hermes", activeNotif.publicVersion.extras.getString(android.app.Notification.EXTRA_TITLE))
+
+        MobilePush.updateActiveChatsNotification(app, emptyList())
+        assertNull(shadowOf(manager).getNotification(MobilePush.ACTIVE_CHATS_NOTIFICATION_ID))
     }
 
     @Test fun pingAndGarbageAreIgnored() {
@@ -270,17 +297,19 @@ class MobilePushPrivacyTest {
         }
     }
 
-    @Test fun streamAutoStopsOnHermesShutdownAuthFailureOrBoundedRetries() {
-        assertTrue(MobilePush.shouldStopStreamAfterClose(MobilePush.WS_CLOSE_HERMES_STOPPED, 0))
-        assertTrue(MobilePush.shouldStopStreamAfterClose(1013, 0))
+    @Test fun streamAutoStopsOnAuthFailureAndStaysResilientOnTransientOrRestart() {
+        // Sprint I (FR-055): Auth/revocation failures permanently stop the stream;
+        // Hermes restarts (4001/1013) and transient network drops reconnect with bounded backoff.
+        assertFalse(MobilePush.shouldStopStreamAfterClose(MobilePush.WS_CLOSE_HERMES_STOPPED, 0))
+        assertFalse(MobilePush.shouldStopStreamAfterClose(1013, 0))
         assertTrue(MobilePush.shouldStopStreamAfterClose(4401, 0))
         assertTrue(MobilePush.shouldStopStreamAfterClose(401, 0))
         assertTrue(MobilePush.shouldStopStreamAfterClose(4403, 0))
         assertTrue(MobilePush.shouldStopStreamAfterClose(403, 0))
         assertFalse(MobilePush.shouldStopStreamAfterClose(-1, 1))
         assertFalse(MobilePush.shouldStopStreamAfterClose(1006, 2))
-        assertTrue(MobilePush.shouldStopStreamAfterClose(-1, MobilePush.MAX_TRANSIENT_RECONNECT_ATTEMPTS))
-        assertTrue(MobilePush.shouldStopStreamAfterClose(1006, MobilePush.MAX_TRANSIENT_RECONNECT_ATTEMPTS + 1))
+        assertFalse(MobilePush.shouldStopStreamAfterClose(-1, MobilePush.MAX_TRANSIENT_RECONNECT_ATTEMPTS))
+        assertFalse(MobilePush.shouldStopStreamAfterClose(1006, MobilePush.MAX_TRANSIENT_RECONNECT_ATTEMPTS + 10))
     }
 
     @Test fun bootReceiverDoesNotStartPersistentServiceUnderT1Policy() {
@@ -300,5 +329,32 @@ class MobilePushPrivacyTest {
         assertEquals(1, posted.actions.size)
         assertEquals("Przejrzyj prośbę", posted.actions.single().title.toString())
         assertTrue(posted.actions.single().isAuthenticationRequired)
+    }
+
+    @Test fun activeRefreshCoordinatorPreservesStickyClearAndRejectsStaleResponses() {
+        val coord = ActiveRefreshCoordinator()
+        // Terminal event (completed) arms sticky clear flag
+        val seq1 = coord.beginRefresh(clearOnFinalFailure = true)
+        assertTrue(coord.isCurrent(seq1))
+
+        // Subsequent 'activity' wake arrives 100 ms later with clearOnFinalFailure=false
+        val seq2 = coord.beginRefresh(clearOnFinalFailure = false)
+        assertFalse("Older refresh sequence must no longer be current", coord.isCurrent(seq1))
+        assertTrue(coord.isCurrent(seq2))
+
+        // Slow stale response from seq1 must NOT clear sticky flag or apply
+        assertFalse(coord.markSuccess(seq1))
+        assertFalse(coord.consumeClearOnFinalFailure(seq1))
+
+        // If seq2 exhausts retries while HTTP is failing, sticky clear flag MUST still fire!
+        assertTrue("Sticky clearOnFinalFailure must survive superseding activity wake", coord.consumeClearOnFinalFailure(seq2))
+        assertFalse("Consuming sticky clear flag resets it", coord.consumeClearOnFinalFailure(seq2))
+
+        // A genuine HTTP success on current seq clears the sticky flag cleanly
+        val seq3 = coord.beginRefresh(clearOnFinalFailure = true)
+        val seq4 = coord.beginRefresh(clearOnFinalFailure = false)
+        assertTrue(coord.markSuccess(seq4))
+        assertFalse(coord.consumeClearOnFinalFailure(seq4))
+        assertFalse(coord.isCurrent(seq3))
     }
 }

@@ -67,7 +67,10 @@ def addressed_read(method, path):
         path == '/mobile/v1/sessions'
         or path == '/mobile/v1/requests'
         or path == '/mobile/v1/skills'
+        or path == '/mobile/v1/projects'
         or re.fullmatch(r'/mobile/v1/sessions/.+/view', path) is not None
+        or re.fullmatch(r'/mobile/v1/sessions/.+/operations', path) is not None
+        or re.fullmatch(r'/mobile/v1/sessions/.+/files', path) is not None
         or re.fullmatch(r'/mobile/v1/sessions/.+/controls', path) is not None
         or re.fullmatch(r'/mobile/v1/artifacts/[^/]+', path) is not None
         or re.fullmatch(r'/mobile/v1/reply-media/rm_[0-9a-f]{32}', path) is not None
@@ -109,19 +112,29 @@ def valid_addressed_write_params(method, params):
         text = params.get('text')
         sub = params.get('submission_id')
         keys = set(params)
-        if not (keys in ({'session_id', 'text', 'submission_id'}, {'session_id', 'text', 'submission_id', 'image_attachment'})
+        if not ({'session_id', 'text', 'submission_id'} <= keys
+                <= {'session_id', 'text', 'submission_id', 'image_attachment', 'image_attachments'}
                 and literal(params.get('session_id'))
                 and isinstance(text, str) and bool(text.strip()) and len(text.encode('utf-8')) <= 65536
                 and isinstance(sub, str) and _SUBMISSION_ID.fullmatch(sub) is not None):
             return False
-        if 'image_attachment' in params:
-            att = params['image_attachment']
+
+        def _valid_img(att) -> bool:
             if (not isinstance(att, dict) or set(att) != {'content_base64', 'filename', 'ext'}
                     or att.get('ext') not in ('png', 'jpg')
-                    or att.get('filename') != 'mobile.' + att['ext']
+                    or not isinstance(att.get('filename'), str)
+                    or re.fullmatch(r'mobile(?:_[1-5])?\.' + att['ext'], att['filename']) is None
                     or not isinstance(att.get('content_base64'), str)
                     or not 0 < len(att['content_base64']) <= 6990508
                     or _B64.fullmatch(att['content_base64']) is None):
+                return False
+            return True
+
+        if 'image_attachment' in params and not _valid_img(params['image_attachment']):
+            return False
+        if 'image_attachments' in params:
+            atts = params['image_attachments']
+            if not isinstance(atts, list) or not 1 <= len(atts) <= 5 or not all(_valid_img(a) for a in atts):
                 return False
         return True
     if method == RECEIPT:
@@ -134,10 +147,13 @@ def valid_addressed_write_params(method, params):
         keys = set(params)
         req_id = params.get('request_id')
         title = params.get('title')
-        return (keys in ({'request_id'}, {'request_id', 'title'})
+        project_id = params.get('project_id')
+        return ({'request_id'} <= keys <= {'request_id', 'title', 'project_id'}
                 and isinstance(req_id, str) and _SUBMISSION_ID.fullmatch(req_id) is not None
                 and (title is None or (isinstance(title, str) and bool(title.strip()) and len(title) <= 100
-                                       and not any(ord(c) < 32 or ord(c) == 127 for c in title))))
+                                       and not any(ord(c) < 32 or ord(c) == 127 for c in title)))
+                and (project_id is None or (isinstance(project_id, str) and bool(project_id.strip()) and len(project_id) <= 256
+                                            and not any(ord(c) < 32 or ord(c) == 127 for c in project_id))))
     if method == DECIDE:
         gen = params.get('execution_generation')
         pid = params.get('prompt_id')
@@ -230,8 +246,12 @@ def valid_addressed_params(method, params):
         return True
     if method == VIEW:
         cursor = params.get('cursor', '')
+        compact_ops = params.get('compact_ops')
+        if compact_ops is not None and type(compact_ops) is not bool:
+            return False
+        channel_params = {k: v for k, v in params.items() if k != 'compact_ops'}
         return (isinstance(cursor, str) and len(cursor) <= 16384
-                and valid_channel_params(VIEW, {**params, 'profile': 'default'}))
+                and valid_channel_params(VIEW, {**channel_params, 'profile': 'default'}))
     if method == STATE:
         return set(params) == {'session_id'} and literal(params.get('session_id'))
     return False

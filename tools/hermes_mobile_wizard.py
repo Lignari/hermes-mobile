@@ -19,6 +19,7 @@ from pathlib import Path
 # Public GitHub Releases APK URL for Step 3 QR installation.
 GITHUB_APK_RELEASE_URL = 'https://github.com/Lignari/hermes-mobile/releases/latest/download/Hermes-Mobile-release.apk'
 _MAX_DESKTOP_CONFIG_BYTES = 65536
+_NO_WINDOW_KW = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' and hasattr(subprocess, 'CREATE_NO_WINDOW') else {}
 
 
 def _load_i18n_module():
@@ -194,6 +195,16 @@ def find_project_root(start: Path | None = None) -> Path | None:
 def format_doctor_summary(doc: dict) -> list[tuple[str, str, str]]:
     """Return list of (level, label, detail) tuples for GUI status cards."""
     rows: list[tuple[str, str, str]] = []
+    prev = doc.get('previous_installation')
+    if isinstance(prev, dict) and prev.get('project_root'):
+        prev_ver = str(prev.get('version') or _tr('common.unknown'))
+        new_ver = str(doc.get('bridge_version') or _tr('common.unknown'))
+        lvl = 'warn' if (prev.get('running_pids') or not doc.get('desktop_app_config_valid')) else 'ok'
+        rows.append((
+            lvl,
+            _tr('doc.upgrade_label'),
+            _tr('doc.upgrade_detected', prev_ver=prev_ver, new_ver=new_ver, prev_dir=prev['project_root']),
+        ))
     rows.append(('ok' if doc.get('python_ok') else 'err', 'Python 3.13', str(doc.get('python_version') or '?')))
     missing_imports = doc.get('bridge_venv_missing_imports') or []
     if doc.get('bridge_venv_ready'):
@@ -275,6 +286,7 @@ def reset_wizard_repo_form_vars(form_vars: dict) -> None:
         'autostart': True,
         'start_after_install': True,
         'install_plugin': False,
+        'migrate_prev': False,
     }
     for key, val in defaults.items():
         var = form_vars.get(key)
@@ -431,6 +443,58 @@ def _is_matching_bridge_process_alive(pid: int, started_at_utc, expected_py_path
         return False
 
 
+def _venv_base_python_paths(root: Path, setup_mod) -> set[str]:
+    """Return normalized python/pythonw.exe paths declared in bridge/.venv/pyvenv.cfg.
+
+    On Windows, both `uv` and `python -m venv` launch a trampoline stub in `.venv/Scripts/pythonw.exe`
+    that spawns the real base interpreter from `pyvenv.cfg` (`home` / `executable`).
+    """
+    paths: set[str] = set()
+    pyvenv_cfg = root / 'bridge' / '.venv' / 'pyvenv.cfg'
+    try:
+        if setup_mod._has_reparse_between(root, pyvenv_cfg) or not pyvenv_cfg.is_file():
+            return paths
+        import stat as _stat
+        st = pyvenv_cfg.lstat()
+        if not _stat.S_ISREG(st.st_mode) or st.st_size > 8192:
+            return paths
+        raw_text = pyvenv_cfg.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return paths
+
+    def _add_exe_pair(base_dir: Path, exe_candidate: Path | None = None) -> None:
+        cands: list[Path] = [base_dir / 'python.exe', base_dir / 'pythonw.exe']
+        if exe_candidate is not None:
+            cands.extend([exe_candidate, exe_candidate.with_name('python.exe'), exe_candidate.with_name('pythonw.exe')])
+        for c in cands:
+            paths.add(os.path.normcase(os.path.normpath(str(c))))
+            try:
+                paths.add(os.path.normcase(os.path.normpath(str(c.resolve()))))
+            except OSError:
+                pass
+
+    for line in raw_text.splitlines():
+        if '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        key = k.strip().lower()
+        if key not in ('home', 'executable'):
+            continue
+        val = v.strip().strip('"').strip("'")
+        if not val or setup_mod._is_unc_or_device(val):
+            continue
+        p = Path(val)
+        if not p.is_absolute():
+            continue
+        if any(setup_mod._is_reparse_or_link(cur) for cur in (*reversed(p.parents), p)):
+            continue
+        if key == 'home':
+            _add_exe_pair(p)
+        else:
+            _add_exe_pair(p.parent, p)
+    return paths
+
+
 def verify_bridge_started(
     root: Path,
     setup_mod,
@@ -521,6 +585,7 @@ def verify_bridge_started(
     venv_scripts = root / 'bridge' / '.venv' / 'Scripts'
     expected_py_paths.add(os.path.normcase(os.path.normpath(str(venv_scripts / 'python.exe'))))
     expected_py_paths.add(os.path.normcase(os.path.normpath(str(venv_scripts / 'pythonw.exe'))))
+    expected_py_paths.update(_venv_base_python_paths(root, setup_mod))
 
     if not pid_check(pid, started_utc, expected_py_paths):
         return False, _tr('vb.pid_dead')
@@ -663,6 +728,7 @@ def _wizard_app_class():
             self.var_autostart = tk.BooleanVar(value=True)
             self.var_start_after_install = tk.BooleanVar(value=True)
             self.var_install_plugin = tk.BooleanVar(value=False)
+            self.var_migrate_prev = tk.BooleanVar(value=False)
 
             self._build_chrome()
             target = initial_step if 0 <= initial_step <= 5 else 0
@@ -895,6 +961,7 @@ def _wizard_app_class():
                     'autostart': self.var_autostart,
                     'start_after_install': self.var_start_after_install,
                     'install_plugin': self.var_install_plugin,
+                    'migrate_prev': self.var_migrate_prev,
                 })
                 self.var_repo.set(str(self.project_root))
                 self._paint_doctor_cards()
@@ -966,18 +1033,42 @@ def _wizard_app_class():
                             return
                         self.last_doctor = doc
                         ts = doc.get('tailscale_detected') or {}
+                        prev = doc.get('previous_installation') if isinstance(doc.get('previous_installation'), dict) else None
                         if ts.get('hostname') and not self.var_host.get():
                             self.var_host.set(ts['hostname'])
+                        elif prev and prev.get('hostname') and not self.var_host.get():
+                            self.var_host.set(str(prev['hostname']))
                         if ts.get('bind') and not self.var_bind.get():
                             self.var_bind.set(ts['bind'])
-                        if doc.get('hermes_dir') and not self.var_hermes.get():
+                        elif prev and prev.get('bind') and not self.var_bind.get():
+                            self.var_bind.set(str(prev['bind']))
+                        if prev and prev.get('hermes_home') and not self.var_hermes.get():
+                            self.var_hermes.set(str(prev['hermes_home']))
+                        elif doc.get('hermes_dir') and not self.var_hermes.get():
                             self.var_hermes.set(doc['hermes_dir'])
+                        migrate_var = getattr(self, 'var_migrate_prev', None)
+                        if migrate_var is not None and 'migrate_prev' not in self._edited_install_options:
+                            target_db_missing = not (root_snap / '.private' / 'bridge' / 'metadata.sqlite3').is_file()
+                            should_migrate = bool(
+                                prev and (
+                                    not doc.get('desktop_app_config_valid')
+                                    or (prev.get('has_db') and target_db_missing)
+                                )
+                            )
+                            migrate_var.set(should_migrate)
                         if 'create_venv' not in self._edited_install_options:
-                            self.var_create_venv.set(not doc.get('bridge_venv_ready'))
+                            self.var_create_venv.set(not doc.get('bridge_venv_ready') or bool(doc.get('bridge_venv_outdated')))
                         if 'gen_tls' not in self._edited_install_options:
-                            old_host = str(doc.get('configured_hostname') or '').strip().lower().rstrip('.')
-                            host_changed = old_host and old_host != self.var_host.get().strip().lower().rstrip('.')
-                            self.var_gen_tls.set(not doc.get('desktop_app_config_valid') or bool(host_changed))
+                            host_var = getattr(self, 'var_host', None)
+                            cur_host = str(host_var.get() or '').strip().lower().rstrip('.') if (host_var is not None and hasattr(host_var, 'get')) else ''
+                            migrate_checked = bool(migrate_var.get()) if (migrate_var is not None and hasattr(migrate_var, 'get')) else False
+                            if migrate_checked and prev and prev.get('has_tls'):
+                                prev_host = str(prev.get('hostname') or '').strip().lower().rstrip('.')
+                                self.var_gen_tls.set(bool(prev_host and cur_host and prev_host != cur_host))
+                            else:
+                                old_host = str(doc.get('configured_hostname') or '').strip().lower().rstrip('.')
+                                host_changed = old_host and old_host != cur_host
+                                self.var_gen_tls.set(not doc.get('desktop_app_config_valid') or bool(host_changed))
                         self._paint_doctor_cards()
 
                     self._ui_call(_apply)
@@ -1019,23 +1110,29 @@ def _wizard_app_class():
 
             opts = tk.Frame(card, bg=CARD)
             opts.pack(fill='x', pady=(10, 6))
-            for text, var in [
-                (_tr('s2.opt_venv'), self.var_create_venv),
-                (_tr('s2.opt_acl'), self.var_lock_acl),
-                (_tr('s2.opt_tls'), self.var_gen_tls),
-                (_tr('s2.opt_autostart'), self.var_autostart),
-                (_tr('s2.opt_start_after'), self.var_start_after_install),
-                (_tr('s2.opt_force'), self.var_force_cfg),
-            ]:
-                key = 'create_venv' if var is self.var_create_venv else 'gen_tls' if var is self.var_gen_tls else None
+            prev = (self.last_doctor or {}).get('previous_installation')
+            prev_root_str = str(prev.get('project_root') or '') if isinstance(prev, dict) else ''
+            opt_rows: list[tuple[str, tk.BooleanVar, str | None]] = []
+            if prev_root_str:
+                opt_rows.append((_tr('s2.opt_migrate_prev', prev_dir=prev_root_str), self.var_migrate_prev, 'migrate_prev'))
+            opt_rows.extend([
+                (_tr('s2.opt_venv'), self.var_create_venv, 'create_venv'),
+                (_tr('s2.opt_acl'), self.var_lock_acl, None),
+                (_tr('s2.opt_tls'), self.var_gen_tls, 'gen_tls'),
+                (_tr('s2.opt_autostart'), self.var_autostart, None),
+                (_tr('s2.opt_start_after'), self.var_start_after_install, None),
+                (_tr('s2.opt_force'), self.var_force_cfg, None),
+            ])
+            for text, var, key in opt_rows:
                 tk.Checkbutton(
                     opts, text=text, variable=var, bg=CARD, fg=FG, selectcolor=BG,
                     command=(lambda name=key: self._edited_install_options.add(name)) if key else None,
                     activebackground=CARD, activeforeground=FG, font=('Segoe UI', 9),
                 ).pack(anchor='w', pady=2)
 
+            action_label = _tr('s2.btn_upgrade') if prev_root_str else _tr('s2.btn_install')
             tk.Button(
-                card, text=_tr('s2.btn_install'), command=self._execute_install_async,
+                card, text=action_label, command=self._execute_install_async,
                 bg=OK, fg='#052E16', relief='flat', padx=18, pady=8, font=('Segoe UI', 10, 'bold'),
             ).pack(anchor='w', pady=(10, 0))
 
@@ -1073,6 +1170,9 @@ def _wizard_app_class():
             opt_gen_tls = bool(self.var_gen_tls.get())
             opt_autostart = bool(self.var_autostart.get())
             opt_start_after = bool(self.var_start_after_install.get())
+            migrate_var = getattr(self, 'var_migrate_prev', None)
+            opt_migrate_prev = bool(migrate_var.get()) if (migrate_var is not None and hasattr(migrate_var, 'get')) else False
+            prev_install = dict((self.last_doctor or {}).get('previous_installation') or {})
             self.busy = True
             self.log(_tr('s2.log_start'))
 
@@ -1080,6 +1180,26 @@ def _wizard_app_class():
                 try:
                     root = root_snap
                     assert root is not None
+                    if hasattr(self.setup_mod, 'stop_running_bridges'):
+                        stop_res = self.setup_mod.stop_running_bridges()
+                        stopped_pids = stop_res.get('stopped_pids') or []
+                        if stopped_pids:
+                            self.log(_tr('s2.log_stopped_prev', pids=', '.join(str(p) for p in stopped_pids)))
+
+                    migrated = False
+                    prev_dir_str = str(prev_install.get('project_root') or '').strip()
+                    if opt_migrate_prev and prev_dir_str and hasattr(self.setup_mod, 'migrate_previous_bridge_state'):
+                        mig_res = self.setup_mod.migrate_previous_bridge_state(
+                            Path(prev_dir_str),
+                            root,
+                            apply=True,
+                            stop_first=False,
+                            lock_acl=opt_lock_acl,
+                        )
+                        migrated = bool(mig_res.get('applied'))
+                        if migrated:
+                            self.log(_tr('s2.log_migrated', prev_dir=prev_dir_str))
+
                     if opt_create_venv:
                         self.log(_tr('s2.log_venv'))
                         self.setup_mod.install_bridge_venv(root)
@@ -1092,7 +1212,7 @@ def _wizard_app_class():
                         hermes_home=hermes_home,
                         backend_mode='stock',
                         apply=True,
-                        force=opt_force_cfg,
+                        force=opt_force_cfg or migrated,
                         lock_acl=opt_lock_acl,
                         generate_tls=opt_gen_tls,
                         install_plugin=False,
@@ -1112,6 +1232,7 @@ def _wizard_app_class():
                                     text=True,
                                     timeout=15,
                                     check=False,
+                                    **_NO_WINDOW_KW,
                                 )
                                 if ps_proc.returncode == 0:
                                     self.log(_tr('s2.log_auto_ok'))
@@ -1131,12 +1252,13 @@ def _wizard_app_class():
                         if launcher.is_file() and not self.setup_mod._has_reparse_between(root, launcher):
                             ps_exe = str(Path(os.environ.get('SYSTEMROOT') or r'C:\Windows') / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
                             bg_proc = subprocess.run(
-                                [ps_exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(launcher), '-Background'],
+                                [ps_exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(launcher), '-Background', '-ReplaceRunning'],
                                 cwd=str(root),
                                 capture_output=True,
                                 text=True,
-                                timeout=20,
+                                timeout=25,
                                 check=False,
+                                **_NO_WINDOW_KW,
                             )
                             if bg_proc.returncode == 0:
                                 ok_st, st_msg = self._verify_bridge_started(root)
@@ -1147,7 +1269,11 @@ def _wizard_app_class():
                                     self.log(_tr('s2.log_start_warn', msg=st_msg))
                             else:
                                 bridge_start_failed = True
-                                self.log(_tr('s2.log_start_fail_rc', rc=bg_proc.returncode))
+                                detail = (bg_proc.stderr or bg_proc.stdout or '').strip()
+                                if detail:
+                                    self.log(_tr('s2.log_start_fail_detail', detail=detail))
+                                else:
+                                    self.log(_tr('s2.log_start_fail_rc', rc=bg_proc.returncode))
                         else:
                             bridge_start_failed = True
                             self.log(_tr('s2.log_start_missing'))
@@ -1446,6 +1572,7 @@ def _wizard_app_class():
                     st = subprocess.run(
                         self._build_status_cmd(py_exe, data_dir, cfg_raw),
                         cwd=str(root / 'bridge'), env=env, capture_output=True, text=True, timeout=6, check=True,
+                        **_NO_WINDOW_KW,
                     )
                     payload = json.loads(st.stdout)
                     pending = payload.get('pending_device_keys') or payload.get('pending') or []
@@ -1491,7 +1618,7 @@ def _wizard_app_class():
                     root, py_exe, data_dir, _cfg_path, env, cfg_raw = self._bridge_cli_ctx()
                     expected_home = str(cfg_raw.get('expected_profile_id') or '').strip() if isinstance(cfg_raw, dict) else ''
                     cmd = self._build_status_cmd(py_exe, data_dir, cfg_raw)
-                    st = subprocess.run(cmd, cwd=str(root / 'bridge'), env=env, capture_output=True, text=True, timeout=10, check=True)
+                    st = subprocess.run(cmd, cwd=str(root / 'bridge'), env=env, capture_output=True, text=True, timeout=10, check=True, **_NO_WINDOW_KW)
                     payload = json.loads(st.stdout)
                     approved = [d for d in (payload.get('devices') or []) if d.get('status') == 'approved']
 
@@ -1526,6 +1653,7 @@ def _wizard_app_class():
                                         subprocess.run(
                                             [str(py_exe), '-I', '-B', '-m', 'hermes_mobile_bridge.cli', '--data-dir', data_dir, 'revoke', target_id],
                                             cwd=str(root / 'bridge'), env=env, capture_output=True, text=True, timeout=10, check=True,
+                                            **_NO_WINDOW_KW,
                                         )
                                         self.log(_tr('s4.log_revoked', name=target_name, short_id=target_id[:8]))
                                         self.root.after(0, lambda w=row_widget: w.destroy() if w.winfo_exists() else None)
@@ -1562,7 +1690,7 @@ def _wizard_app_class():
                                                 cmd_p.extend(['--hermes-home', expected_home])
                                             else:
                                                 cmd_p.append('--no-auto-app-config')
-                                        subprocess.run(cmd_p, cwd=str(root / 'bridge'), env=env, capture_output=True, text=True, timeout=10, check=True)
+                                        subprocess.run(cmd_p, cwd=str(root / 'bridge'), env=env, capture_output=True, text=True, timeout=10, check=True, **_NO_WINDOW_KW)
                                         state_box[0] = enable_all
                                         scope_label = _tr('s4.scope_all') if enable_all else _tr('s4.scope_default')
                                         self.log(_tr('s4.log_scope_changed', name=target_name, scope=scope_label))
@@ -1728,6 +1856,7 @@ def _wizard_app_class():
                     st = subprocess.run(
                         self._build_status_cmd(py_exe, data_dir, cfg_raw),
                         cwd=str(root / 'bridge'), env=env, capture_output=True, text=True, timeout=10, check=True,
+                        **_NO_WINDOW_KW,
                     )
                     payload = json.loads(st.stdout)
                     pending = payload.get('pending_device_keys') or payload.get('pending') or []
@@ -1816,7 +1945,7 @@ def _wizard_app_class():
                                         '--data-dir', data_dir, 'approve-pairing', str(pid),
                                         '--fingerprint', fp,
                                     ]
-                                    subprocess.run(cmd, cwd=str(root / 'bridge'), env=env, check=True, capture_output=True, text=True, timeout=10)
+                                    subprocess.run(cmd, cwd=str(root / 'bridge'), env=env, check=True, capture_output=True, text=True, timeout=10, **_NO_WINDOW_KW)
                                     approved = True
                                     if want_grant:
                                         grant_cmd = [str(py_exe), '-I', '-B', '-m', 'hermes_mobile_bridge.cli', '--data-dir', data_dir, 'grant-local-profiles', str(dev_id)]
@@ -1827,6 +1956,7 @@ def _wizard_app_class():
                                         subprocess.run(
                                             grant_cmd,
                                             cwd=str(root / 'bridge'), env=env, check=True, capture_output=True, text=True, timeout=10,
+                                            **_NO_WINDOW_KW,
                                         )
                                         self.log(_tr('s4.log_approved_all', name=name))
                                         self.root.after(0, lambda: messagebox.showinfo(_tr('common.success'), _tr('s4.msg_approved_all', name=name)))
@@ -2013,8 +2143,20 @@ def _wizard_app_class():
             self.log(_tr('rep.log_copied'))
 
         def _verify_bridge_started(self, root: Path) -> tuple[bool, str]:
-            """Verify Bridge actually started (R14-60 / R15-38 / R15-39)."""
-            return verify_bridge_started(root, self.setup_mod)
+            """Verify Bridge actually started with a short retry window for cold startup (R14-60 / R15-38 / R15-39)."""
+            transient_msgs = {
+                _tr('vb.no_status'),
+                _tr('vb.pid_dead'),
+                _tr('vb.https_unreachable'),
+                _tr('vb.unreadable_status'),
+            }
+            ok, msg = verify_bridge_started(root, self.setup_mod)
+            for _ in range(11):
+                if ok or msg not in transient_msgs:
+                    break
+                time.sleep(0.5)
+                ok, msg = verify_bridge_started(root, self.setup_mod)
+            return ok, msg
 
         def _render_step_done(self):
             card = tk.Frame(self.content, bg=CARD, padx=16, pady=14)
@@ -2190,12 +2332,13 @@ def _wizard_app_class():
                     sys_root = os.environ.get('SYSTEMROOT') or r'C:\Windows'
                     ps_exe = str(Path(sys_root) / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
                     proc = subprocess.run(
-                        [ps_exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(launcher), '-Background'],
+                        [ps_exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(launcher), '-Background', '-ReplaceRunning'],
                         cwd=str(root_snap),
                         capture_output=True,
                         text=True,
-                        timeout=20,
+                        timeout=25,
                         check=False,
+                        **_NO_WINDOW_KW,
                     )
                     if proc.returncode != 0:
                         detail = (proc.stderr or proc.stdout).strip() or _tr('sb.exit_code', rc=proc.returncode)

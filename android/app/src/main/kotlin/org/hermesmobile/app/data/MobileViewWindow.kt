@@ -96,7 +96,7 @@ object MobileViewPages {
         require(stream.opt("replay_epoch")==JSONObject.NULL || stream.opt("replay_epoch") is String && opaque(stream.getString("replay_epoch")))
         require(stream.opt("last_sequence")==JSONObject.NULL || integer(stream.opt("last_sequence")))
         val rows=array.objects();require(rows.size==array.length())
-        val safeFields=setOf("row_id","role","text","content","name","context","args","labels","timestamp","created_at","updated_at","display_kind","display_metadata","display_content","display_commentary","tool_calls","tool_call_id","tool_name","tool_args","reasoning","reasoning_content","reasoning_details","codex_reasoning_items","codex_message_items")
+        val safeFields=setOf("row_id","role","text","content","name","context","args","arguments","args_summary","status","is_error","result_preview","labels","timestamp","created_at","updated_at","display_kind","display_metadata","display_content","display_commentary","tool_calls","tool_call_id","tool_name","tool_args","reasoning","reasoning_content","reasoning_details","codex_reasoning_items","codex_message_items")
         val native=rows.map { row ->
             val id=row.opt("row_id")
             require(id is String && id.isNotEmpty() || (id is Int || id is Long) && (id as Number).toLong() in -MAX_SAFE..MAX_SAFE)

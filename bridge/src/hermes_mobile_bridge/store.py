@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 
 from .device_auth import DeviceKeys, SCHEMA as DEVICE_KEY_SCHEMA, check_layout as check_device_key_layout
 from .secrets import protect
@@ -80,6 +80,7 @@ class Store:
             self.db.execute('PRAGMA journal_mode=WAL')
             self.db.execute('PRAGMA foreign_keys=ON')
             self.db.execute('PRAGMA synchronous=FULL')
+            self.db.execute('PRAGMA journal_size_limit=16777216')
             with self.transaction() as db:
                 layout = _refs_layout(db)
                 if layout == 'empty':
@@ -136,13 +137,39 @@ class Store:
                 if 'created_at' not in pe_cols:
                     db.execute('ALTER TABLE push_events ADD COLUMN created_at REAL NOT NULL DEFAULT 0')
                 db.execute('UPDATE push_events SET created_at = ? WHERE created_at <= 0', (time.time(),))
+                db.execute('CREATE INDEX IF NOT EXISTS push_events_created_at ON push_events(created_at)')
+                dev_cols = {row['name'] for row in db.execute('PRAGMA table_info(devices)')}
+                if 'prev_token_hash' not in dev_cols:
+                    db.execute('ALTER TABLE devices ADD COLUMN prev_token_hash TEXT')
+                if 'prev_token_expires' not in dev_cols:
+                    db.execute('ALTER TABLE devices ADD COLUMN prev_token_expires REAL NOT NULL DEFAULT 0')
                 for statement in DEVICE_KEY_SCHEMA:
                     db.execute(statement)
         except BaseException:
             self.db.close()
             raise
         self._last_push_events_prune = 0.0
+        self._last_wal_maintenance = 0.0
         self.device_keys = DeviceKeys(self)
+
+    def prune_maintenance(self, *, push_ref_ttl_seconds: float = 7 * 86400.0, min_interval: float = 1800.0) -> int:
+        """Prune expired invites and stale push_refs, and run a passive WAL checkpoint."""
+        with self.lock:
+            now_ts = time.time()
+            if min_interval > 0 and now_ts - self._last_wal_maintenance < min_interval:
+                return 0
+            cutoff = now_ts - push_ref_ttl_seconds
+            removed = 0
+            with self.transaction() as db:
+                removed += db.execute('DELETE FROM invites WHERE expires <= ?', (now_ts,)).rowcount
+                with suppress(sqlite3.OperationalError):
+                    removed += db.execute('DELETE FROM push_refs WHERE created < ?', (cutoff,)).rowcount
+                with suppress(sqlite3.OperationalError):
+                    removed += db.execute('DELETE FROM device_push_refs WHERE created < ?', (cutoff,)).rowcount
+            with suppress(sqlite3.Error):
+                self.db.execute('PRAGMA wal_checkpoint(PASSIVE)')
+            self._last_wal_maintenance = now_ts
+            return removed
 
     def prune_push_events(self, *, ttl_seconds: float = 14 * 86400.0, min_interval: float = 3600.0) -> int:
         with self.lock:
@@ -403,30 +430,38 @@ class Store:
 
     def authenticate(self, token):
         hashed = digest(token)
+        now = time.time()
         with self.lock:
-            rows = self.db.execute('SELECT id,token_hash FROM devices WHERE profile=? '
-                                   'AND status=? AND token_expires>?',
-                                   (self.profile, 'approved', time.time())).fetchall()
+            rows = self.db.execute(
+                'SELECT id,token_hash,token_expires,prev_token_hash,prev_token_expires '
+                'FROM devices WHERE profile=? AND status=? AND (token_expires>? OR prev_token_expires>?)',
+                (self.profile, 'approved', now, now),
+            ).fetchall()
         for row in rows:
-            if row['token_hash'] and hmac.compare_digest(row['token_hash'], hashed):
+            if row['token_hash'] and float(row['token_expires'] or 0) > now and hmac.compare_digest(row['token_hash'], hashed):
+                return row['id']
+            if row['prev_token_hash'] and float(row['prev_token_expires'] or 0) > now and hmac.compare_digest(row['prev_token_hash'], hashed):
                 return row['id']
         raise PermissionError('unauthorized')
 
     def refresh(self, refresh_token):
         hashed = digest(refresh_token)
         with self.transaction() as db:
-            rows = db.execute('SELECT id,refresh_hash,refresh_expires FROM devices '
+            now = time.time()
+            rows = db.execute('SELECT id,token_hash,token_expires,refresh_hash,refresh_expires FROM devices '
                               'WHERE profile=? AND status=?',
                               (self.profile, 'approved')).fetchall()
             row = next((r for r in rows if r['refresh_hash'] and
                         hmac.compare_digest(r['refresh_hash'], hashed)), None)
-            if not row or row['refresh_expires'] <= time.time():
+            if not row or row['refresh_expires'] <= now:
                 raise PermissionError('invalid refresh token')
             access = secrets.token_urlsafe(48)
             refresh = secrets.token_urlsafe(48)
-            db.execute('UPDATE devices SET token_hash=?,token_expires=?,refresh_hash=? '
-                       'WHERE id=? AND profile=?',
-                       (digest(access), time.time()+900, digest(refresh), row['id'], self.profile))
+            db.execute(
+                'UPDATE devices SET token_hash=?,token_expires=?,prev_token_hash=NULL,prev_token_expires=0,refresh_hash=? '
+                'WHERE id=? AND profile=?',
+                (digest(access), now + 900, digest(refresh), row['id'], self.profile),
+            )
             return {'access_token': access, 'refresh_token': refresh,
                     'expires_in': 900, 'token_type': 'Bearer'}
 
@@ -435,7 +470,7 @@ class Store:
         with self.transaction() as db:
             db.execute(
                 'UPDATE devices SET protected_token=NULL,refresh_hash=NULL,'
-                'token_hash=NULL,token_expires=0,refresh_expires=0 '
+                'token_hash=NULL,token_expires=0,prev_token_hash=NULL,prev_token_expires=0,refresh_expires=0 '
                 'WHERE id=? AND profile=?',
                 (device_id, self.profile),
             )
@@ -449,6 +484,7 @@ class Store:
         with self.transaction() as db:
             db.execute(
                 'UPDATE devices SET token_hash=NULL,token_expires=0,'
+                'prev_token_hash=NULL,prev_token_expires=0,'
                 'refresh_hash=NULL,refresh_expires=0 '
                 'WHERE id=? AND profile=?',
                 (device_id, self.profile),
@@ -528,7 +564,7 @@ class Store:
                 raise KeyError(f'device or pairing not found: {identity}')
             cur = db.execute(
                 'UPDATE devices SET status=?,protected_token=NULL,push=NULL,refresh_hash=NULL,'
-                'token_hash=NULL,token_expires=0,refresh_expires=0 '
+                'token_hash=NULL,token_expires=0,prev_token_hash=NULL,prev_token_expires=0,refresh_expires=0 '
                 'WHERE id=? AND profile=?',
                 ('revoked', target, self.profile),
             )

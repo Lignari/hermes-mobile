@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -32,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
@@ -93,6 +96,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
 import java.time.LocalDate
+import java.time.ZoneId
+import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.hermesmobile.app.ui.rememberTimelineDay
 import org.hermesmobile.app.ui.trPlural
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +106,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.hermesmobile.app.data.AttachmentPolicy
+import org.hermesmobile.app.data.ChatOperationStep
+import org.hermesmobile.app.data.MAX_PENDING_ATTACHMENTS
 import org.hermesmobile.app.data.truncateMessageTextSafe
 import org.hermesmobile.app.data.OutboxErrorCodes
 import org.hermesmobile.app.data.ProfileChat
@@ -157,6 +165,8 @@ internal fun ColumnScope.ProfileChatBody(
     manualRecordingPauseReason: String? = null,
     recordingElapsedMs: Long,
     recordingLevel: Float,
+    recordingElapsedMsProvider: (() -> Long)? = null,
+    recordingLevelProvider: (() -> Float)? = null,
     onStartRecordVoice: () -> Unit,
     onResumeRecordVoice: () -> Unit = {},
     onCancelRecordVoice: () -> Unit,
@@ -210,6 +220,18 @@ internal fun ColumnScope.ProfileChatBody(
     onRequestTogglePrivateExport: () -> Unit = {},
     onCheckQueuedReceipt: (String) -> Unit = {},
     onEditVoiceDraft: (String) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = { onClearAttachment() },
+    onLoadReplyMediaDetailed: (suspend (String, String) -> Result<ByteArray>)? = null,
+    onFormatReplyMediaError: (Throwable?) -> String = { "" },
+    onPreviewImageBytes: ((Bitmap, ByteArray, String, String) -> Unit)? = null,
+    filesSheetOpen: Boolean = false,
+    onDismissFilesSheet: () -> Unit = {},
+    onRefreshSessionFiles: () -> Unit = {},
+    useDockedFilesPanel: Boolean = false,
+    onToggleLocalVad: () -> Unit = {},
+    overlayEnabled: Boolean = false,
+    onRequestOverlayPermission: (() -> Unit)? = null,
+    onLoadOperationGroup: (groupKey: String, fromRowId: String, toRowId: String, append: Boolean) -> Unit = { _, _, _, _ -> },
 ) {
     key(chat.key, chat.opening) {
         val appCtx = LocalContext.current.applicationContext
@@ -241,6 +263,16 @@ internal fun ColumnScope.ProfileChatBody(
         var searchMatchCursor by remember(chat.key, searchQuery) { mutableIntStateOf(0) }
         var selectedSearchRowKey by remember(chat.key, searchQuery) { mutableStateOf<String?>(null) }
         var controlsSheetOpen by remember(chat.key) { mutableStateOf(false) }
+        val expandedOperationGroups = remember(chat.key) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+        BackHandler(searchOpen) {
+            searchQuery = ""
+            onCloseSearch()
+        }
+        LaunchedEffect(searchOpen) {
+            if (!searchOpen && searchQuery.isNotEmpty()) {
+                searchQuery = ""
+            }
+        }
         val rows = chat.window?.rows.orEmpty()
         val lastRowKey = rows.lastOrNull()?.let { row -> ViewMessageId.of(row)?.let { id -> "${id.type}:${id.literal}" } }
         val (today, zone) = rememberTimelineDay()
@@ -248,25 +280,60 @@ internal fun ColumnScope.ProfileChatBody(
             val out = mutableListOf<Pair<String, Any>>()
             var pendingOps = 0
             var pendingOpsKey = ""
-            val pendingToolNames = mutableListOf<String>()
+            val pendingToolRows = mutableListOf<JSONObject>()
             var lastDay: LocalDate? = null
             fun flushOps() {
                 if (pendingOps > 0) {
-                    out += ("ops:$pendingOpsKey" to Triple(pendingOps, pendingToolNames.distinct(), pendingOpsKey))
+                    val steps = buildOperationSteps(pendingToolRows, zone)
+                    val firstRowTs = pendingToolRows.firstOrNull()?.let { ChatTimelineFormatting.extractMessageInstant(it, zone) }
+                    val lastRowTs = pendingToolRows.lastOrNull()?.let { ChatTimelineFormatting.extractMessageInstant(it, zone) }
+                    val rangeLabel = ChatTimelineFormatting.formatTimeRangeHm(firstRowTs?.toEpochMilli(), lastRowTs?.toEpochMilli(), zone)
+                    val failedCount = steps.count { it.status == "failed" }
+                    out += ("ops:$pendingOpsKey" to OperationGroupTimelineItem(
+                        groupKey = pendingOpsKey,
+                        count = maxOf(pendingOps, steps.size),
+                        failedCount = failedCount,
+                        timeRangeLabel = rangeLabel,
+                        fromRowId = null,
+                        toRowId = null,
+                        inlineSteps = steps,
+                    ))
                     pendingOps = 0
                     pendingOpsKey = ""
-                    pendingToolNames.clear()
+                    pendingToolRows.clear()
                 }
             }
-            rows.forEach { row ->
-                val rowKey = ViewMessageId.of(row)!!.let { id -> "${id.type}:${id.literal}" }
-                val pres = presentMessage(row, language) ?: return@forEach
+            rows.forEachIndexed { idx, row ->
+                val rowKey = ViewMessageId.of(row)?.let { id -> "${id.type}:${id.literal}" } ?: "pos:$idx"
+                val pres = presentMessage(row, language) ?: return@forEachIndexed
                 val instant = ChatTimelineFormatting.extractMessageInstant(row, zone)
-                if (pres.operation && pres.role == "tool") {
-                    if (pendingOps == 0) pendingOpsKey = rowKey
+                if (row.optString("display_kind") == "operation_group" && pres.role == "tool") {
+                    flushOps()
+                    val meta = row.optJSONObject("display_metadata")
+                    val opCount = (meta?.optInt("operation_count", 0) ?: 0)
+                        .takeIf { it > 0 }
+                        ?: row.optInt("operation_count", 1).coerceAtLeast(1)
+                    val failedCount = (meta?.optInt("failed_count", 0) ?: 0).coerceAtLeast(0)
+                    val fromRowId = meta?.optString("from_row_id")?.takeIf { it.isNotBlank() && it != "null" }
+                    val toRowId = meta?.optString("to_row_id")?.takeIf { it.isNotBlank() && it != "null" }
+                    val rangeLabel = ChatTimelineFormatting.formatTimeRangeHm(
+                        meta?.opt("first_timestamp")?.takeIf { it != JSONObject.NULL },
+                        meta?.opt("last_timestamp")?.takeIf { it != JSONObject.NULL },
+                        zone,
+                    ) ?: instant?.let { ChatTimelineFormatting.formatTimeHm(it, zone) }
+                    out += ("opgrp:$rowKey" to OperationGroupTimelineItem(
+                        groupKey = rowKey,
+                        count = opCount,
+                        failedCount = failedCount,
+                        timeRangeLabel = rangeLabel,
+                        fromRowId = fromRowId,
+                        toRowId = toRowId,
+                        inlineSteps = emptyList(),
+                    ))
+                } else if (pres.operation && pres.role == "tool") {
+                    pendingOpsKey = rowKey
                     pendingOps += row.optInt("operation_count", 1).coerceAtLeast(1)
-                    val tName = row.optString("name").ifBlank { row.optString("tool_name") }
-                    if (tName.isNotBlank()) pendingToolNames += tName
+                    pendingToolRows += row
                 } else {
                     flushOps()
                     if (instant != null) {
@@ -323,6 +390,7 @@ internal fun ColumnScope.ProfileChatBody(
         LaunchedEffect(timeline, chat.window?.hasMore, chat.loading, chat.olderError, reversedItems.size) {
             if (chat.window?.hasMore != true || chat.loading || chat.olderError != null || reversedItems.isEmpty()) return@LaunchedEffect
             snapshotFlow { timeline.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+                .distinctUntilChanged()
                 .collect { lastVisible ->
                     if (lastVisible != null && lastVisible >= (reversedItems.lastIndex - 1).coerceAtLeast(0)) {
                         onOlder()
@@ -770,7 +838,7 @@ internal fun ColumnScope.ProfileChatBody(
                                         },
                                     )
                                 }
-                                items(controls.providers, key = { "prov-chip:${it.slug}" }) { prov ->
+                                items(controls.providers.distinctBy { it.slug }, key = { "prov-chip:${it.slug}" }) { prov ->
                                     val isSelected = selectedProviderSlug == prov.slug
                                     FilterChip(
                                         selected = isSelected,
@@ -798,8 +866,9 @@ internal fun ColumnScope.ProfileChatBody(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        items(filteredSelected.size, key = { "sel:${filteredSelected[it].provider}:${filteredSelected[it].model}" }) { qIdx ->
-                            val itemModel = filteredSelected[qIdx]
+                        val uniqueSelected = filteredSelected.distinctBy { "${it.provider}::${it.model}" }
+                        items(uniqueSelected.size, key = { "sel:${uniqueSelected[it].provider}:${uniqueSelected[it].model}" }) { qIdx ->
+                            val itemModel = uniqueSelected[qIdx]
                             val isCurrent = itemModel.model == controls.model && (controls.provider.isBlank() || itemModel.provider.isBlank() || itemModel.provider == controls.provider)
                             val modelKey = "${itemModel.provider}::${itemModel.model}"
                             val isCurated = modelKey in curatedKeySet
@@ -893,9 +962,10 @@ internal fun ColumnScope.ProfileChatBody(
                     }
                     if (expandedCatalog) {
                         val matchingProviders = controls.providers
+                            .distinctBy { it.slug }
                             .filter { selectedProviderSlug == null || it.slug == selectedProviderSlug }
                             .mapNotNull { prov ->
-                                val filtered = prov.models.filter { m ->
+                                val filtered = prov.models.distinct().filter { m ->
                                     val matchesQuery = modelFilter.isBlank() ||
                                         m.contains(modelFilter, ignoreCase = true) ||
                                         prov.name.contains(modelFilter, ignoreCase = true) ||
@@ -1083,26 +1153,151 @@ internal fun ColumnScope.ProfileChatBody(
                                 }
                             }
                         }
-                        payload is Triple<*, *, *> && payload.first is Int -> {
-                            val count = payload.first as Int
-                            val names = payload.second as List<String>
-                            var expanded by remember { mutableStateOf(false) }
-                            val summary = if (count == 1) tr(R.string.ops_one) else "› " + trPlural(R.plurals.operations_count, count)
+                        payload is OperationGroupTimelineItem -> {
+                            val remoteState = chat.operationGroups[payload.groupKey]
+                            val isLazyRemote = payload.inlineSteps.isEmpty() && payload.fromRowId != null && payload.toRowId != null
+                            val effectiveSteps = if (payload.inlineSteps.isNotEmpty()) payload.inlineSteps else remoteState?.steps.orEmpty()
+                            val canExpand = payload.inlineSteps.isNotEmpty() || isLazyRemote
+                            val stepCount = maxOf(payload.count, effectiveSteps.size, remoteState?.total ?: 0)
+                            val expanded = expandedOperationGroups[payload.groupKey] == true
+                            val baseSummary = if (stepCount == 1) tr(R.string.ops_one) else "› " + trPlural(R.plurals.operations_count, stepCount)
+                            val summaryWithTime = if (!payload.timeRangeLabel.isNullOrBlank()) "$baseSummary · ${payload.timeRangeLabel}" else baseSummary
+                            val opCtx = LocalContext.current
                             Column(
-                                Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable(enabled = names.isNotEmpty()) { expanded = !expanded },
+                                Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    if (names.isNotEmpty()) "$summary ${if (expanded) "▴" else "▾"}" else summary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (expanded && names.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = canExpand) {
+                                            val next = !expanded
+                                            expandedOperationGroups[payload.groupKey] = next
+                                            if (next && isLazyRemote && (remoteState == null || (remoteState.steps.isEmpty() && !remoteState.loading && !remoteState.loadedOnce))) {
+                                                onLoadOperationGroup(payload.groupKey, payload.fromRowId, payload.toRowId, false)
+                                            }
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                                        .testTag("OperationsCollapsedToggle"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
                                     Text(
-                                        names.joinToString(", "),
-                                        Modifier.padding(start = 10.dp, top = 2.dp),
+                                        if (canExpand) "$summaryWithTime ${if (expanded) "▴" else "▾"}" else summaryWithTime,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                        color = if (payload.failedCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                }
+                                if (expanded) {
+                                    when {
+                                        isLazyRemote && remoteState?.loading == true && effectiveSteps.isEmpty() -> {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 10.dp, top = 4.dp, bottom = 4.dp)
+                                                    .testTag("OperationGroupLoading"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp,
+                                                )
+                                                Text(
+                                                    tr(R.string.ops_loading),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        isLazyRemote && remoteState?.error != null && effectiveSteps.isEmpty() -> {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 10.dp, top = 2.dp, bottom = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    remoteState.error.ifBlank { tr(R.string.ops_load_error) },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                TextButton(
+                                                    onClick = {
+                                                        onLoadOperationGroup(payload.groupKey, payload.fromRowId, payload.toRowId, false)
+                                                    },
+                                                    modifier = Modifier.testTag("RetryOperationGroupButton"),
+                                                ) {
+                                                    Text(tr(R.string.ops_retry), style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        isLazyRemote && remoteState != null && remoteState.loadedOnce && effectiveSteps.isEmpty() && !remoteState.loading && remoteState.error == null -> {
+                                            Text(
+                                                tr(R.string.ops_empty_archived),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .padding(start = 10.dp, top = 2.dp, bottom = 4.dp)
+                                                    .testTag("OperationGroupEmpty"),
+                                            )
+                                        }
+                                        effectiveSteps.isNotEmpty() -> {
+                                            OperationsTimelineList(
+                                                steps = effectiveSteps,
+                                                allowCopy = allowExport,
+                                                onCopyResult = { text ->
+                                                    org.hermesmobile.app.ui.SafeClipboard.copySensitive(opCtx, "operation_result", text)
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                },
+                                            )
+                                            if (isLazyRemote && remoteState?.error != null) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 10.dp, top = 2.dp, bottom = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        remoteState.error.ifBlank { tr(R.string.ops_load_error) },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    TextButton(
+                                                        onClick = {
+                                                            onLoadOperationGroup(payload.groupKey, payload.fromRowId, payload.toRowId, true)
+                                                        },
+                                                        modifier = Modifier.testTag("RetryOperationGroupButton"),
+                                                    ) {
+                                                        Text(tr(R.string.ops_retry), style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
+                                            if (isLazyRemote && remoteState != null && remoteState.hasMore) {
+                                                TextButton(
+                                                    onClick = {
+                                                        onLoadOperationGroup(payload.groupKey, payload.fromRowId, payload.toRowId, true)
+                                                    },
+                                                    enabled = !remoteState.loading,
+                                                    modifier = Modifier
+                                                        .padding(start = 6.dp)
+                                                        .testTag("LoadMoreOperationsButton"),
+                                                ) {
+                                                    Text(
+                                                        if (remoteState.loading) tr(R.string.ops_loading)
+                                                        else tr(R.string.ops_load_more, effectiveSteps.size, maxOf(remoteState.total, payload.count)),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1141,8 +1336,9 @@ internal fun ColumnScope.ProfileChatBody(
                                                 key(img.mediaId) {
                                                     val bmpKey = "${chat.key.profileRef}:${img.mediaId}"
                                                     var bitmap by remember(bmpKey) { mutableStateOf(ReplyBitmapCache.get(bmpKey)) }
+                                                    var rawImageBytes by remember(bmpKey) { mutableStateOf<ByteArray?>(null) }
                                                     var downloading by remember(bmpKey) { mutableStateOf(false) }
-                                                    var loadFailed by remember(bmpKey) { mutableStateOf(false) }
+                                                    var loadErrorText by remember(bmpKey) { mutableStateOf<String?>(null) }
                                                     val sizeLabel = when {
                                                         img.size >= 1024 * 1024 -> String.format("%.1f MB", img.size / (1024.0 * 1024.0))
                                                         img.size >= 1024 -> "${(img.size / 1024).coerceAtLeast(1)} KB"
@@ -1151,32 +1347,43 @@ internal fun ColumnScope.ProfileChatBody(
                                                     }
                                                     // Cache-only peek on mount: zero network traffic until user taps Download.
                                                     LaunchedEffect(chat.key.profileRef, img.mediaId) {
-                                                        if (bitmap != null) return@LaunchedEffect
+                                                        if (bitmap != null && (!isPrivateProfile || rawImageBytes != null)) return@LaunchedEffect
                                                         val cacheGen = ReplyBitmapCache.currentGeneration()
                                                         val cachedBytes = onPeekCachedReplyMedia(chat.key.profileRef, img.mediaId)
                                                         if (cachedBytes != null) {
-                                                            val decoded = withContext(Dispatchers.IO) {
-                                                                ReplyBitmapCache.decodeDownsampled(cachedBytes)
-                                                            }
-                                                            if (decoded != null && ReplyBitmapCache.currentGeneration() == cacheGen) {
-                                                                if (!isPrivateProfile) {
-                                                                    ReplyBitmapCache.putIfGeneration(cacheGen, bmpKey, decoded)
+                                                            if (isPrivateProfile) rawImageBytes = cachedBytes
+                                                            if (bitmap == null) {
+                                                                val decoded = withContext(Dispatchers.IO) {
+                                                                    ReplyBitmapCache.decodeDownsampled(cachedBytes)
                                                                 }
-                                                                bitmap = decoded
+                                                                if (decoded != null && ReplyBitmapCache.currentGeneration() == cacheGen) {
+                                                                    if (!isPrivateProfile) {
+                                                                        ReplyBitmapCache.putIfGeneration(cacheGen, bmpKey, decoded)
+                                                                    }
+                                                                    bitmap = decoded
+                                                                }
                                                             }
                                                         }
                                                     }
+                                                    val fallbackImgErr = tr(R.string.image_load_failed, img.filename)
                                                     val startDownload = {
                                                         if (!downloading) {
                                                             downloading = true
-                                                            loadFailed = false
+                                                            loadErrorText = null
                                                             uiScope.launch {
                                                                 try {
                                                                     val cacheGen = ReplyBitmapCache.currentGeneration()
-                                                                    val raw = withContext(Dispatchers.IO) {
-                                                                        onLoadReplyImage(chat.key.profileRef, img.mediaId)
+                                                                    val result = withContext(Dispatchers.IO) {
+                                                                        if (onLoadReplyMediaDetailed != null) {
+                                                                            onLoadReplyMediaDetailed(chat.key.profileRef, img.mediaId)
+                                                                        } else {
+                                                                            val bytes = onLoadReplyImage(chat.key.profileRef, img.mediaId)
+                                                                            if (bytes != null) Result.success(bytes) else Result.failure(java.io.IOException())
+                                                                        }
                                                                     }
+                                                                    val raw = result.getOrNull()
                                                                     if (raw != null) {
+                                                                        if (isPrivateProfile) rawImageBytes = raw
                                                                         val decoded = withContext(Dispatchers.IO) {
                                                                             ReplyBitmapCache.decodeDownsampled(raw)
                                                                         }
@@ -1186,10 +1393,11 @@ internal fun ColumnScope.ProfileChatBody(
                                                                             }
                                                                             bitmap = decoded
                                                                         } else {
-                                                                            loadFailed = true
+                                                                            loadErrorText = fallbackImgErr
                                                                         }
                                                                     } else {
-                                                                        loadFailed = true
+                                                                        val specific = onFormatReplyMediaError(result.exceptionOrNull())
+                                                                        loadErrorText = specific.ifBlank { fallbackImgErr }
                                                                     }
                                                                 } finally {
                                                                     downloading = false
@@ -1205,7 +1413,26 @@ internal fun ColumnScope.ProfileChatBody(
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
                                                                 .clip(RoundedCornerShape(12.dp))
-                                                                .clickable { onPreviewBitmap(loaded) },
+                                                                .clickable {
+                                                                    val bytes = rawImageBytes
+                                                                    if (bytes != null && onPreviewImageBytes != null) {
+                                                                        onPreviewImageBytes(loaded, bytes, img.mime, img.filename)
+                                                                    } else if (!isPrivateProfile && onPreviewImageBytes != null) {
+                                                                        uiScope.launch {
+                                                                            val fetched = withContext(Dispatchers.IO) {
+                                                                                onPeekCachedReplyMedia(chat.key.profileRef, img.mediaId)
+                                                                                    ?: onLoadReplyImage(chat.key.profileRef, img.mediaId)
+                                                                            }
+                                                                            if (fetched != null) {
+                                                                                onPreviewImageBytes(loaded, fetched, img.mime, img.filename)
+                                                                            } else {
+                                                                                onPreviewBitmap(loaded)
+                                                                            }
+                                                                        }
+                                                                    } else {
+                                                                        onPreviewBitmap(loaded)
+                                                                    }
+                                                                },
                                                         ) {
                                                             Image(
                                                                 bitmap = loaded.asImageBitmap(),
@@ -1236,9 +1463,9 @@ internal fun ColumnScope.ProfileChatBody(
                                                                     maxLines = 1,
                                                                     overflow = TextOverflow.Ellipsis,
                                                                 )
-                                                                if (loadFailed) {
+                                                                if (loadErrorText != null) {
                                                                     Text(
-                                                                        tr(R.string.image_load_failed, img.filename),
+                                                                        loadErrorText.orEmpty(),
                                                                         style = MaterialTheme.typography.bodySmall,
                                                                         color = MaterialTheme.colorScheme.error,
                                                                     )
@@ -1265,7 +1492,7 @@ internal fun ColumnScope.ProfileChatBody(
                                                                         Spacer(Modifier.size(8.dp))
                                                                         Text(downloadingLabel)
                                                                     } else {
-                                                                        Text(if (loadFailed) retryLabel else downloadImageLabel)
+                                                                        Text(if (loadErrorText != null) retryLabel else downloadImageLabel)
                                                                     }
                                                                 }
                                                             }
@@ -1310,7 +1537,11 @@ internal fun ColumnScope.ProfileChatBody(
                                                         try {
                                                             mmr.setDataSource(file.absolutePath)
                                                             durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-                                                            frame = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                                            frame = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                                                                mmr.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 360)
+                                                            } else {
+                                                                mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                                            }
                                                         } catch (_: Exception) {
                                                         } finally {
                                                             runCatching { mmr.release() }
@@ -1324,7 +1555,11 @@ internal fun ColumnScope.ProfileChatBody(
                                                         try {
                                                             mmr.setDataSource(org.hermesmobile.app.ui.components.ByteArrayMediaDataSource(rawBytes))
                                                             durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-                                                            frame = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                                            frame = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                                                                mmr.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 360)
+                                                            } else {
+                                                                mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                                            }
                                                         } catch (_: Exception) {
                                                         } finally {
                                                             runCatching { mmr.release() }
@@ -1659,6 +1894,8 @@ internal fun ColumnScope.ProfileChatBody(
                                     }
                                     if (message.replyFiles.isNotEmpty()) {
                                         val ctx = LocalContext.current
+                                        val openLabel = tr(R.string.file_open)
+                                        val noAppLabel = tr(R.string.file_no_app_error)
                                         val downloadLabel = tr(R.string.file_download)
                                         val shareLabel = tr(R.string.file_share)
                                         val downloadingLabel = tr(R.string.file_downloading)
@@ -1676,6 +1913,72 @@ internal fun ColumnScope.ProfileChatBody(
                                                         file.size >= 1024 -> "${(file.size / 1024).coerceAtLeast(1)} KB"
                                                         file.size > 0 -> "${file.size} B"
                                                         else -> ""
+                                                    }
+                                                    fun runFileExport(kind: PendingExportKind) {
+                                                        pendingExport = PendingExportRequest(
+                                                            kind = kind,
+                                                            filename = file.filename,
+                                                            onConfirm = {
+                                                                if (!currentAllowExport) return@PendingExportRequest
+                                                                val guard = org.hermesmobile.app.ui.components.ExportGrantGate.captureToken(
+                                                                    chat.key.profileRef,
+                                                                    "${chat.key.profileRef}|${chat.key.sessionId}",
+                                                                ) ?: return@PendingExportRequest
+                                                                val gen = exportGen
+                                                                busy = true
+                                                                val job = uiScope.launch {
+                                                                    try {
+                                                                        val fetchRes = withContext(Dispatchers.IO) {
+                                                                            if (onLoadReplyMediaDetailed != null) {
+                                                                                onLoadReplyMediaDetailed(chat.key.profileRef, file.mediaId)
+                                                                            } else {
+                                                                                val bytes = onLoadReplyImage(chat.key.profileRef, file.mediaId)
+                                                                                if (bytes != null) Result.success(bytes) else Result.failure(java.io.IOException())
+                                                                            }
+                                                                        }
+                                                                        if (!currentAllowExport || exportGen != gen) return@launch
+                                                                        val raw = fetchRes.getOrNull()
+                                                                        if (raw == null) {
+                                                                            val msg = onFormatReplyMediaError(fetchRes.exceptionOrNull()).ifBlank { downloadErrorLabel }
+                                                                            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                                                                        } else {
+                                                                            when (kind) {
+                                                                                PendingExportKind.OPEN_FILE -> {
+                                                                                    val res = withContext(Dispatchers.IO) {
+                                                                                        MediaShareActions.openFileWithSystemApp(ctx, raw, file.mime, file.filename, exportGuard = guard)
+                                                                                    }
+                                                                                    if (currentAllowExport && exportGen == gen && res.isFailure) {
+                                                                                        val errMsg = if (res.exceptionOrNull()?.message == "NO_APP_TO_OPEN") noAppLabel else downloadErrorLabel
+                                                                                        Toast.makeText(ctx, errMsg, Toast.LENGTH_LONG).show()
+                                                                                    }
+                                                                                }
+                                                                                PendingExportKind.SAVE_FILE -> {
+                                                                                    val res = withContext(Dispatchers.IO) {
+                                                                                        MediaShareActions.saveBytesToDownloads(ctx, raw, file.mime, file.filename, exportGuard = guard)
+                                                                                    }
+                                                                                    if (currentAllowExport && exportGen == gen) {
+                                                                                        val msg = res.getOrElse { downloadErrorLabel }
+                                                                                        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                                                                                    }
+                                                                                }
+                                                                                else -> {
+                                                                                    val res = withContext(Dispatchers.IO) {
+                                                                                        MediaShareActions.shareBytes(ctx, raw, file.mime, file.filename, exportGuard = guard)
+                                                                                    }
+                                                                                    if (currentAllowExport && exportGen == gen && res.isFailure) {
+                                                                                        Toast.makeText(ctx, downloadErrorLabel, Toast.LENGTH_SHORT).show()
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    } finally {
+                                                                        busy = false
+                                                                    }
+                                                                }
+                                                                activeExportJobs.add(job)
+                                                                job.invokeOnCompletion { activeExportJobs.remove(job) }
+                                                            },
+                                                        )
                                                     }
                                                     Surface(
                                                         shape = RoundedCornerShape(12.dp),
@@ -1718,94 +2021,28 @@ internal fun ColumnScope.ProfileChatBody(
                                                             if (allowExport) {
                                                                 Row(
                                                                     Modifier.fillMaxWidth(),
-                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                                 ) {
-                                                                    OutlinedButton(
+                                                                    FilledTonalButton(
                                                                         enabled = !busy,
-                                                                        onClick = {
-                                                                            pendingExport = PendingExportRequest(
-                                                                                kind = PendingExportKind.SAVE_FILE,
-                                                                                filename = file.filename,
-                                                                                onConfirm = {
-                                                                                    if (!currentAllowExport) return@PendingExportRequest
-                                                                                    val guard = org.hermesmobile.app.ui.components.ExportGrantGate.captureToken(
-                                                                                        chat.key.profileRef,
-                                                                                        "${chat.key.profileRef}|${chat.key.sessionId}",
-                                                                                    ) ?: return@PendingExportRequest
-                                                                                    val gen = exportGen
-                                                                                    busy = true
-                                                                                    val job = uiScope.launch {
-                                                                                        try {
-                                                                                            val raw = withContext(Dispatchers.IO) {
-                                                                                                onLoadReplyImage(chat.key.profileRef, file.mediaId)
-                                                                                            }
-                                                                                            if (!currentAllowExport || exportGen != gen) return@launch
-                                                                                            if (raw == null) {
-                                                                                                Toast.makeText(ctx, downloadErrorLabel, Toast.LENGTH_SHORT).show()
-                                                                                            } else {
-                                                                                                val res = withContext(Dispatchers.IO) {
-                                                                                                    MediaShareActions.saveBytesToDownloads(ctx, raw, file.mime, file.filename, exportGuard = guard)
-                                                                                                }
-                                                                                                if (currentAllowExport && exportGen == gen) {
-                                                                                                    val msg = res.getOrElse { downloadErrorLabel }
-                                                                                                    Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-                                                                                                }
-                                                                                            }
-                                                                                        } finally {
-                                                                                            busy = false
-                                                                                        }
-                                                                                    }
-                                                                                    activeExportJobs.add(job)
-                                                                                    job.invokeOnCompletion { activeExportJobs.remove(job) }
-                                                                                },
-                                                                            )
-                                                                        },
-                                                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                                                        onClick = { runFileExport(PendingExportKind.OPEN_FILE) },
+                                                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("ReplyFileOpenButton"),
                                                                     ) {
-                                                                        Text(if (busy) downloadingLabel else downloadLabel)
+                                                                        Text(if (busy) downloadingLabel else openLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                                     }
                                                                     OutlinedButton(
                                                                         enabled = !busy,
-                                                                        onClick = {
-                                                                            pendingExport = PendingExportRequest(
-                                                                                kind = PendingExportKind.SHARE,
-                                                                                filename = file.filename,
-                                                                                onConfirm = {
-                                                                                    if (!currentAllowExport) return@PendingExportRequest
-                                                                                    val guard = org.hermesmobile.app.ui.components.ExportGrantGate.captureToken(
-                                                                                        chat.key.profileRef,
-                                                                                        "${chat.key.profileRef}|${chat.key.sessionId}",
-                                                                                    ) ?: return@PendingExportRequest
-                                                                                    val gen = exportGen
-                                                                                    busy = true
-                                                                                    val job = uiScope.launch {
-                                                                                        try {
-                                                                                            val raw = withContext(Dispatchers.IO) {
-                                                                                                onLoadReplyImage(chat.key.profileRef, file.mediaId)
-                                                                                            }
-                                                                                            if (!currentAllowExport || exportGen != gen) return@launch
-                                                                                            if (raw == null) {
-                                                                                                Toast.makeText(ctx, downloadErrorLabel, Toast.LENGTH_SHORT).show()
-                                                                                            } else {
-                                                                                                val res = withContext(Dispatchers.IO) {
-                                                                                                    MediaShareActions.shareBytes(ctx, raw, file.mime, file.filename, exportGuard = guard)
-                                                                                                }
-                                                                                                if (currentAllowExport && exportGen == gen && res.isFailure) {
-                                                                                                    Toast.makeText(ctx, downloadErrorLabel, Toast.LENGTH_SHORT).show()
-                                                                                                }
-                                                                                            }
-                                                                                        } finally {
-                                                                                            busy = false
-                                                                                        }
-                                                                                    }
-                                                                                    activeExportJobs.add(job)
-                                                                                    job.invokeOnCompletion { activeExportJobs.remove(job) }
-                                                                                },
-                                                                            )
-                                                                        },
+                                                                        onClick = { runFileExport(PendingExportKind.SAVE_FILE) },
                                                                         modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                                                                     ) {
-                                                                        Text(shareLabel)
+                                                                        Text(downloadLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                    }
+                                                                    OutlinedButton(
+                                                                        enabled = !busy,
+                                                                        onClick = { runFileExport(PendingExportKind.SHARE) },
+                                                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                                                    ) {
+                                                                        Text(shareLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                                     }
                                                                 }
                                                             } else {
@@ -1891,45 +2128,51 @@ internal fun ColumnScope.ProfileChatBody(
             }
         }
 
-        chat.pendingApprovals.forEach { approval ->
-            key(approval.requestId) {
-                Surface(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("profileApprovalCard"),
-                    tonalElevation = 2.dp,
-                    shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.5.dp, decision.border),
-                ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DecisionBadge(tr(R.string.decision_badge), decision)
-                        Text(tr(R.string.approval_title, approval.toolName), style = MaterialTheme.typography.titleSmall)
-                        Text(approval.summary, style = MaterialTheme.typography.bodySmall)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+        if (chat.pendingApprovals.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+            ) {
+                chat.pendingApprovals.forEach { approval ->
+                    key(approval.requestId) {
+                        Surface(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("profileApprovalCard"),
+                            tonalElevation = 2.dp,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.5.dp, decision.border),
                         ) {
-                            if ("once" in approval.choices) {
-                                Button(
-                                    enabled = !approval.deciding,
-                                    colors = ButtonDefaults.buttonColors(containerColor = decision.ctaBg, contentColor = decision.ctaText),
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("profileApprovalOnce"),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onDecideApproval(approval, "once")
-                                    },
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                DecisionBadge(tr(R.string.decision_badge), decision)
+                                Text(tr(R.string.approval_title, approval.toolName), style = MaterialTheme.typography.titleSmall)
+                                Text(approval.summary, style = MaterialTheme.typography.bodySmall)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(tr(R.string.approval_once))
-                                }
-                            }
-                            if ("deny" in approval.choices) {
-                                OutlinedButton(
-                                    enabled = !approval.deciding,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onDecideApproval(approval, "deny")
-                                    },
-                                ) {
-                                    Text(tr(R.string.approval_deny))
+                                    if ("once" in approval.choices) {
+                                        Button(
+                                            enabled = !approval.deciding,
+                                            colors = ButtonDefaults.buttonColors(containerColor = decision.ctaBg, contentColor = decision.ctaText),
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("profileApprovalOnce"),
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onDecideApproval(approval, "once")
+                                            },
+                                        ) {
+                                            Text(tr(R.string.approval_once))
+                                        }
+                                    }
+                                    if ("deny" in approval.choices) {
+                                        OutlinedButton(
+                                            enabled = !approval.deciding,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onDecideApproval(approval, "deny")
+                                            },
+                                        ) {
+                                            Text(tr(R.string.approval_deny))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2274,43 +2517,96 @@ internal fun ColumnScope.ProfileChatBody(
             }
         }
 
-        chat.pendingAttachment?.let { att ->
-            val thumb = remember(att.artifactId) {
-                if (att.isImage && att.previewBytes.isNotEmpty()) {
-                    org.hermesmobile.app.ui.SafeBitmapDecoder.decodeBounded(att.previewBytes, maxDim = 512)
-                } else null
-            }
-            Row(
+        val activeAttachments = chat.effectiveAttachments
+        if (activeAttachments.isNotEmpty()) {
+            Column(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (thumb != null) {
-                    Image(
-                        bitmap = thumb.asImageBitmap(),
-                        contentDescription = att.filename,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onPreviewAttachment(att.previewBytes) },
-                    )
-                }
-                Column(Modifier.weight(1f)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        att.filename,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        AttachmentPolicy.formatByteSize(att.sizeBytes),
+                        "${activeAttachments.size}/$MAX_PENDING_ATTACHMENTS",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("AttachmentCountBadge"),
                     )
+                    if (activeAttachments.size > 1) {
+                        TextButton(
+                            onClick = onClearAttachment,
+                            modifier = Modifier.heightIn(min = 32.dp),
+                        ) {
+                            Text(tr(R.string.action_delete), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
-                IconButton(onClick = onClearAttachment, modifier = Modifier.size(48.dp)) {
-                    Text("×", style = MaterialTheme.typography.titleMedium)
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().testTag("PendingAttachmentsStrip"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(activeAttachments, key = { it.artifactId }) { att ->
+                        val thumb by produceState<Bitmap?>(initialValue = null, att.artifactId) {
+                            value = if (att.isImage && att.previewBytes.isNotEmpty()) {
+                                withContext(Dispatchers.IO) {
+                                    org.hermesmobile.app.ui.SafeBitmapDecoder.decodeBounded(att.previewBytes, maxDim = 160)
+                                }
+                            } else null
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            tonalElevation = 2.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.widthIn(min = 140.dp, max = 230.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val thumbBmp = thumb
+                                if (thumbBmp != null) {
+                                    Image(
+                                        bitmap = thumbBmp.asImageBitmap(),
+                                        contentDescription = att.filename,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onPreviewAttachment(att.previewBytes) },
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Description,
+                                        contentDescription = att.filename,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        att.filename,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        AttachmentPolicy.formatByteSize(att.sizeBytes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveAttachment(att.artifactId) },
+                                    modifier = Modifier.size(36.dp).testTag("RemoveAttachment_${att.artifactId}"),
+                                ) {
+                                    Text("×", style = MaterialTheme.typography.titleSmall)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2361,27 +2657,60 @@ internal fun ColumnScope.ProfileChatBody(
             }
             val canStop = state.writesEnabled && isWorking
             if (workingBannerText != null) {
+                var liveOpsExpanded by remember(chat.key) { mutableStateOf(false) }
+                val liveOpCtx = LocalContext.current
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("HermesWorkingBanner"),
                     tonalElevation = 1.dp,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, decision.bannerAccent.copy(alpha = 0.7f)),
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    Column(Modifier.fillMaxWidth()) {
                         Row(
-                            Modifier.weight(1f),
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = decision.bannerAccent)
-                            Text(workingBannerText, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = decision.bannerAccent)
+                                Text(workingBannerText, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (chat.liveOperations.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { liveOpsExpanded = !liveOpsExpanded },
+                                    modifier = Modifier.testTag("LiveOperationsToggle"),
+                                ) {
+                                    Text(
+                                        "${tr(R.string.ops_live_running, chat.liveOperations.size)} ${if (liveOpsExpanded) "▴" else "▾"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                            if (canStop) {
+                                TextButton(onClick = onInterrupt) { Text(tr(R.string.action_interrupt)) }
+                            }
                         }
-                        if (canStop) {
-                            TextButton(onClick = onInterrupt) { Text(tr(R.string.action_interrupt)) }
+                        if (liveOpsExpanded && chat.liveOperations.isNotEmpty()) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 200.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                            ) {
+                                OperationsTimelineList(
+                                    steps = chat.liveOperations,
+                                    allowCopy = allowExport,
+                                    onCopyResult = { text ->
+                                        org.hermesmobile.app.ui.SafeClipboard.copySensitive(liveOpCtx, "operation_result", text)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -2423,6 +2752,8 @@ internal fun ColumnScope.ProfileChatBody(
                         phase = liveVoicePhase,
                         elapsedMs = recordingElapsedMs,
                         liveLevel = recordingLevel,
+                        elapsedMsProvider = recordingElapsedMsProvider,
+                        liveLevelProvider = recordingLevelProvider,
                         providerLabel = providerName,
                         error = liveVoiceError,
                         onPrimaryAction = onLiveVoicePrimaryAction,
@@ -2439,12 +2770,17 @@ internal fun ColumnScope.ProfileChatBody(
                         awaitingManualConfirm = awaitingManualLiveConfirm,
                         onConfirmPendingManual = onConfirmPendingLiveVoice,
                         onDiscardPendingManual = onDiscardPendingLiveVoice,
+                        onToggleLocalVad = onToggleLocalVad,
+                        overlayEnabled = overlayEnabled,
+                        onRequestOverlayPermission = if (!isPrivateProfile) onRequestOverlayPermission else null,
                     )
                 }
                 isRecordingVoice || isManualRecordingPaused -> {
                     CodexRecordingBar(
                         elapsedMs = recordingElapsedMs,
                         liveLevel = recordingLevel,
+                        elapsedMsProvider = recordingElapsedMsProvider,
+                        liveLevelProvider = recordingLevelProvider,
                         onCancel = onCancelRecordVoice,
                         onStopToDraft = onStopRecordToDraft,
                         onStopAndSend = onStopRecordAndSend,
@@ -2534,7 +2870,7 @@ internal fun ColumnScope.ProfileChatBody(
                                         LazyColumn(
                                             modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
                                         ) {
-                                            items(filteredSkills, key = { it.command }) { skill ->
+                                            items(filteredSkills.distinctBy { it.command }, key = { it.command }) { skill ->
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -2612,7 +2948,7 @@ internal fun ColumnScope.ProfileChatBody(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
                         )
                     }
-                    if (isWorking && chat.pendingAttachment == null && chat.retryShare == null && chat.draft.isNotBlank()) {
+                    if (isWorking && activeAttachments.isEmpty() && chat.retryShare == null && chat.draft.isNotBlank()) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -2646,11 +2982,11 @@ internal fun ColumnScope.ProfileChatBody(
                         ChatComposer(
                             draft = chat.draft,
                             onDraftChange = onDraftChange,
-                            enabled = !chat.sending && !chat.steering && !chat.uploadingAttachment && chat.retryShare == null && (chat.draft.isNotBlank() || chat.pendingAttachment != null),
+                            enabled = !chat.sending && !chat.steering && !chat.uploadingAttachment && chat.retryShare == null && (chat.draft.isNotBlank() || activeAttachments.isNotEmpty()),
                             onDismiss = {},
                             onSend = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (isWorking && chat.pendingAttachment == null && chat.retryShare == null && chat.draft.isNotBlank()) {
+                                if (isWorking && activeAttachments.isEmpty() && chat.retryShare == null && chat.draft.isNotBlank()) {
                                     onSteer()
                                 } else {
                                     onSend()
@@ -2661,12 +2997,12 @@ internal fun ColumnScope.ProfileChatBody(
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onStartRecordVoice()
                             }) else null,
-                            hasAttachments = chat.pendingAttachment != null,
+                            hasAttachments = activeAttachments.isNotEmpty(),
                             attachmentControl = if (state.writesEnabled) ({
                                 var attachSheetOpen by remember { mutableStateOf(false) }
                                 IconButton(
                                     onClick = { attachSheetOpen = true },
-                                    enabled = !chat.uploadingAttachment && chat.retryShare == null && !chat.sending,
+                                    enabled = !chat.uploadingAttachment && chat.retryShare == null && !chat.sending && activeAttachments.size < MAX_PENDING_ATTACHMENTS,
                                     modifier = Modifier.size(48.dp).testTag("ProfileAttachImage"),
                                 ) {
                                     Text("+", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2730,6 +3066,633 @@ internal fun ColumnScope.ProfileChatBody(
                 Modifier.padding(12.dp),
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+        if (filesSheetOpen && !useDockedFilesPanel) {
+            ModalBottomSheet(
+                onDismissRequest = onDismissFilesSheet,
+                modifier = Modifier.testTag("SessionFilesSheet"),
+            ) {
+                SessionFilesPanelContent(
+                    chat = chat,
+                    rows = rows,
+                    isPrivateProfile = isPrivateProfile,
+                    exportUnlocked = exportUnlocked,
+                    onRefreshSessionFiles = onRefreshSessionFiles,
+                    onLoadReplyImage = onLoadReplyImage,
+                    onLoadReplyMediaDetailed = onLoadReplyMediaDetailed,
+                    onFormatReplyMediaError = onFormatReplyMediaError,
+                    onRequestTogglePrivateExport = onRequestTogglePrivateExport,
+                    isDockedPanel = false,
+                    onClose = onDismissFilesSheet,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SessionFilesPanelContent(
+    chat: ProfileChat,
+    rows: List<JSONObject>,
+    isPrivateProfile: Boolean,
+    exportUnlocked: Boolean,
+    onRefreshSessionFiles: () -> Unit,
+    onLoadReplyImage: suspend (String, String) -> ByteArray?,
+    onLoadReplyMediaDetailed: (suspend (String, String) -> Result<ByteArray>)?,
+    onFormatReplyMediaError: (Throwable?) -> String,
+    onRequestTogglePrivateExport: () -> Unit,
+    isDockedPanel: Boolean = false,
+    onClose: () -> Unit = {},
+) {
+    val allowExport = !isPrivateProfile || exportUnlocked
+    val currentAllowExport by androidx.compose.runtime.rememberUpdatedState(allowExport)
+    var pendingExport by remember(chat.key) { mutableStateOf<PendingExportRequest?>(null) }
+    var exportGen by remember(chat.key) { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val activeExportJobs = remember(chat.key) { mutableListOf<kotlinx.coroutines.Job>() }
+    val uiScope = rememberCoroutineScope()
+    LaunchedEffect(allowExport) {
+        if (!allowExport) {
+            pendingExport = null
+            exportGen++
+            activeExportJobs.toList().forEach { it.cancel() }
+            activeExportJobs.clear()
+        }
+    }
+    LaunchedEffect(chat.key) {
+        onRefreshSessionFiles()
+    }
+    ExportConfirmDialog(pendingExport) { pendingExport = null }
+    val mergedFiles = remember(chat.sessionFiles, rows) {
+        val byId = linkedMapOf<String, org.hermesmobile.app.ui.ReplyImageRef>()
+        chat.sessionFiles.forEach { ref ->
+            if (ref.mediaId.isNotBlank()) byId[ref.mediaId] = ref
+        }
+        rows.forEach { row ->
+            val meta = row.optJSONObject("display_metadata") ?: return@forEach
+            val arr = meta.optJSONArray("reply_media") ?: return@forEach
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val mid = obj.optString("media_id").trim()
+                if (mid.isNotBlank() && mid !in byId) {
+                    val mime = obj.optString("mime").ifBlank { "application/octet-stream" }
+                    byId[mid] = org.hermesmobile.app.ui.ReplyImageRef(
+                        mediaId = mid,
+                        filename = obj.optString("filename").ifBlank { mid },
+                        mime = mime,
+                        size = obj.optLong("size", 0L).coerceAtLeast(0L),
+                        kind = obj.optString("kind").ifBlank { if (mime.startsWith("image/")) "image" else "file" },
+                    )
+                }
+            }
+        }
+        byId.values.toList()
+    }
+    val filesCtx = LocalContext.current
+    val openLabel = tr(R.string.file_open)
+    val saveLabel = tr(R.string.action_save)
+    val shareLabel = tr(R.string.file_share)
+    val noAppLabel = tr(R.string.file_no_app_error)
+    val downloadErrLabel = tr(R.string.file_download_error)
+    val closeDesc = tr(R.string.tablet_files_close_desc)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(if (isDockedPanel) Modifier.fillMaxHeight() else Modifier)
+            .padding(horizontal = 16.dp, vertical = if (isDockedPanel) 12.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(tr(R.string.chat_files_sheet_title), style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (chat.sessionFilesLoading) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                }
+                if (isDockedPanel) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(48.dp).testTag("TabletFilesCloseButton").semantics {
+                            contentDescription = closeDesc
+                        },
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = null)
+                    }
+                }
+            }
+        }
+        if (mergedFiles.isEmpty() && !chat.sessionFilesLoading) {
+            Text(
+                tr(R.string.chat_files_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 16.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isDockedPanel) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp)),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(mergedFiles, key = { it.mediaId }) { item ->
+                    val mediaId = item.mediaId
+                    val filename = item.filename.ifBlank { mediaId }
+                    val mime = item.mime.ifBlank { "application/octet-stream" }
+                    val size = item.size
+                    val kind = item.kind.ifBlank { if (mime.startsWith("image/")) "image" else "file" }
+                    val sizeText = if (size > 0L) AttachmentPolicy.formatByteSize(size) else ""
+                    var itemBusy by remember(mediaId) { mutableStateOf(false) }
+                    fun triggerPanelAction(exportKind: PendingExportKind) {
+                        pendingExport = PendingExportRequest(exportKind, filename) {
+                            if (!currentAllowExport) return@PendingExportRequest
+                            val guard = org.hermesmobile.app.ui.components.ExportGrantGate.captureToken(
+                                chat.key.profileRef,
+                                "${chat.key.profileRef}|${chat.key.sessionId}",
+                            ) ?: return@PendingExportRequest
+                            val gen = exportGen
+                            itemBusy = true
+                            val job = uiScope.launch {
+                                try {
+                                    val fetchRes = withContext(Dispatchers.IO) {
+                                        if (onLoadReplyMediaDetailed != null) {
+                                            onLoadReplyMediaDetailed(chat.key.profileRef, mediaId)
+                                        } else {
+                                            val b = onLoadReplyImage(chat.key.profileRef, mediaId)
+                                            if (b != null) Result.success(b) else Result.failure(java.io.IOException())
+                                        }
+                                    }
+                                    if (!currentAllowExport || exportGen != gen) return@launch
+                                    val raw = fetchRes.getOrNull()
+                                    if (raw == null) {
+                                        val msg = onFormatReplyMediaError(fetchRes.exceptionOrNull()).ifBlank { downloadErrLabel }
+                                        Toast.makeText(filesCtx, msg, Toast.LENGTH_LONG).show()
+                                    } else {
+                                        when (exportKind) {
+                                            PendingExportKind.OPEN_FILE -> {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    MediaShareActions.openFileWithSystemApp(filesCtx, raw, mime, filename, exportGuard = guard)
+                                                }
+                                                if (currentAllowExport && exportGen == gen && res.isFailure) {
+                                                    val err = if (res.exceptionOrNull()?.message == "NO_APP_TO_OPEN") noAppLabel else downloadErrLabel
+                                                    Toast.makeText(filesCtx, err, Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                            PendingExportKind.SAVE_IMAGE -> {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    MediaShareActions.saveImageBytesToGallery(filesCtx, raw, mime, filename, exportGuard = guard)
+                                                }
+                                                if (currentAllowExport && exportGen == gen) {
+                                                    Toast.makeText(filesCtx, res.getOrElse { downloadErrLabel }, Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                            PendingExportKind.SAVE_FILE -> {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    MediaShareActions.saveBytesToDownloads(filesCtx, raw, mime, filename, exportGuard = guard)
+                                                }
+                                                if (currentAllowExport && exportGen == gen) {
+                                                    Toast.makeText(filesCtx, res.getOrElse { downloadErrLabel }, Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                            else -> {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    MediaShareActions.shareBytes(filesCtx, raw, mime, filename, exportGuard = guard)
+                                                }
+                                                if (currentAllowExport && exportGen == gen && res.isFailure) {
+                                                    Toast.makeText(filesCtx, downloadErrLabel, Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    itemBusy = false
+                                }
+                            }
+                            activeExportJobs.add(job)
+                            job.invokeOnCompletion { activeExportJobs.remove(job) }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        tonalElevation = 1.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().testTag("SessionFileRow_$mediaId"),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Column(Modifier.weight(1f)) {
+                                    Text(filename, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val metaLine = listOf(filename.substringAfterLast('.', "").uppercase(), sizeText)
+                                        .filter { it.isNotBlank() }.joinToString(" · ")
+                                    if (metaLine.isNotBlank()) {
+                                        Text(metaLine, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                if (itemBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            }
+                            if (allowExport) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilledTonalButton(
+                                        enabled = !itemBusy,
+                                        onClick = { triggerPanelAction(PendingExportKind.OPEN_FILE) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                    ) { Text(openLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    OutlinedButton(
+                                        enabled = !itemBusy,
+                                        onClick = {
+                                            triggerPanelAction(
+                                                if (kind == "image" || mime.startsWith("image/")) PendingExportKind.SAVE_IMAGE else PendingExportKind.SAVE_FILE,
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                    ) { Text(saveLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    OutlinedButton(
+                                        enabled = !itemBusy,
+                                        onClick = { triggerPanelAction(PendingExportKind.SHARE) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                    ) { Text(shareLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                }
+                            } else {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        tr(R.string.private_export_blocked_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = onRequestTogglePrivateExport) {
+                                        Text(tr(R.string.private_export_unlock_action))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+// Secret names that the plain words below miss: SECRET_KEY, ENCRYPTION_KEY, DB_PASS, MYSQL_PWD, "...;Pwd=".
+// A bare "pass" or "pwd" stays readable, because it usually means a test count or the working directory.
+private const val OP_EXTRA_KEY =
+    """secret[_-]?key(?:[_-]?base)?""" +
+        """|(?:encryption|encrypt|decryption|signing|master|account|role|hmac|jwt|aes|fernet)[_-]?key""" +
+        """|passphrase|(?<=[_;])pwd""" +
+        """|(?:db|database|pg|postgres|mysql|mariadb|mongo|redis|smtp|imap|mail|ftp|ssh|admin|root|user|proxy|ldap""" +
+        """|auth|login|store|key)[_-]?pass""" +
+        """|(?-i:(?<=[A-Z0-9]_)PASS)"""
+private val OPERATION_SECRET_KEY_RE = Regex(
+    """(?i)(?:api[_-]?key|token|secret|password|passwd|\bauth\b|auth[_-]?key|authorization|bearer|cookie|credential|private[_-]?key|access[_-]?key""" +
+        """|^pass$|(?:$OP_EXTRA_KEY)(?![A-Za-z0-9]))""",
+)
+// Tool results are usually JSON inside JSON, so quotes arrive escaped (\", \\\") and a token can follow a
+// literal \n, where \b does not match. Keep these patterns in step with redact_operation_text in the Bridge.
+private const val OP_QUOTE = """\\{0,8}["']"""
+private const val OP_START = """(?:\b|(?<=\\[nrt]))"""
+private const val OP_JWT_START = """(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))"""
+private const val OP_USER_COLON_GUARD = """(?=(?:$OP_QUOTE)?[^\s"':]{1,128}:)(?!(?:$OP_QUOTE)?\d{1,10}:\d{1,10}\b)"""
+private const val OP_MASK = "[REDACTED]"
+private val OPERATION_SECRET_INLINE_RE = Regex(
+    """(?i)(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)|${OP_START}Bearer\s+[A-Za-z0-9._~+/=-]{8,}|${OP_JWT_START}eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])|${OP_START}(?:sk-proj-|sk-ant-|sk-[A-Za-z0-9_-]{12,}|sk_[0-9a-f]{16,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|wk1_[A-Za-z0-9._-]{8,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|tskey-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b)""",
+)
+private val OPERATION_SECRET_AUTH_RE = Regex(
+    """(?i)(Authorization(?:$OP_QUOTE)?\s*[:=]\s*(?:$OP_QUOTE)?(?:Bearer|Basic|Token)\s+)(?!\[REDACTED\])[^\s"',;}\]\\]+""",
+)
+// Any scheme (postgres://, redis://, ...). The user may be empty and the password may hold a raw "@".
+private val OPERATION_SECRET_URL_CRED_RE = Regex("""(:(?:\\{0,8}/){2}[^/\s:@"'?#;,()\]}>]{0,256}:)[^/\s"'?#;,()\]}>]+(@)""")
+private val OPERATION_SECRET_CLI_FLAG_RE = Regex(
+    """(?i)(?:--?(?:password|passwd|token|api[-_]?key|secret|auth|$OP_EXTRA_KEY)\s+""" +
+        // curl -u / --user name:password, but not git push -u, python -u, docker --user 1000:1000 or pip --user.
+        """|-u\s+$OP_USER_COLON_GUARD""" +
+        """|--(?:proxy-)?user(?:\s+|=)$OP_USER_COLON_GUARD""" +
+        """|\bsshpass\s+(?-i:-p)(?:\s+|(?=\S))""" +
+        """|\b(?:mysql|mysqldump|mysqladmin)\b(?:[^\r\n;&|]{0,120}?)\s(?-i:-p)(?!\s))""",
+)
+private val OPERATION_SECRET_KV_RE = Regex(
+    """(?i)\b[A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|cookie|auth[_-]?key""" +
+        """|$OP_EXTRA_KEY|(?<=["'])pass(?=$OP_QUOTE\s*:\s*$OP_QUOTE))\b(?:$OP_QUOTE)?\s*[:=]\s*""",
+)
+
+/** Length of an optionally escaped quote (`"`, `\"`, `\\\"`) at [at], or 0 when there is none. */
+private fun operationQuoteLength(text: String, at: Int): Int {
+    var i = at
+    while (i < text.length && i - at < 8 && text[i] == '\\') i++
+    return if (i < text.length && (text[i] == '"' || text[i] == '\'')) i - at + 1 else 0
+}
+
+/** True when [at] starts an escaped quote (`\"`, `\\\"`) or JSON line/tab escape (`\n`, `\\n`, `\r`, `\t`). */
+private fun isOperationUnquotedEscapeStop(text: String, at: Int): Boolean {
+    var i = at
+    while (i < text.length && i - at < 8 && text[i] == '\\') i++
+    if (i == at || i >= text.length) return false
+    val ch = text[i]
+    return ch == '"' || ch == '\'' || ch == 'n' || ch == 'r' || ch == 't'
+}
+
+/** True when [quote] at [end] closes a string at the same JSON escape level (handles trailing `\\`). */
+private fun isClosingOperationQuote(
+    text: String,
+    end: Int,
+    quote: String,
+    quoteBackslashes: Int,
+    step: Int,
+): Boolean {
+    if (!text.startsWith(quote, end)) return false
+    var bs = 0
+    var k = end + quoteBackslashes - 1
+    while (k >= 0 && text[k] == '\\') {
+        bs++
+        k--
+    }
+    return bs >= quoteBackslashes && (bs - quoteBackslashes) % step == 0
+}
+
+/**
+ * Masks the value after every [prefix] match. A quoted value runs to the matching quote at the same escape
+ * level (or to the end of a truncated line). Scanned by hand: a regex group repeated per character can
+ * overflow the regex engine's stack on a long single-line tool result.
+ */
+private fun maskOperationValues(text: String, prefix: Regex, unquotedStops: String): String {
+    val out = StringBuilder(text.length)
+    var copied = 0
+    var match = prefix.find(text)
+    while (match != null) {
+        val valueAt = match.range.last + 1
+        val quoteLength = operationQuoteLength(text, valueAt)
+        val start = valueAt + quoteLength
+        var end = start
+        if (quoteLength > 0) {
+            val quote = text.substring(valueAt, start)
+            val quoteBs = quoteLength - 1
+            val step = 2 * (quoteBs + 1)
+            while (end < text.length && text[end] != '\n' && text[end] != '\r' &&
+                !isClosingOperationQuote(text, end, quote, quoteBs, step)
+            ) end++
+        } else if (!text.startsWith(OP_MASK, start, ignoreCase = true)) {
+            while (end < text.length && !text[end].isWhitespace() && text[end] !in unquotedStops &&
+                (text[end] != '\\' || !isOperationUnquotedEscapeStop(text, end))
+            ) end++
+        }
+        if (end - start >= if (quoteLength > 0) 1 else 3) {
+            out.append(text, copied, start).append(OP_MASK)
+            copied = end
+        }
+        match = prefix.find(text, maxOf(end, valueAt))
+    }
+    return if (copied == 0) text else out.append(text, copied, text.length).toString()
+}
+
+internal fun redactOperationText(raw: String, maxChars: Int = 600): String {
+    if (raw.isBlank()) return ""
+    val bounded = raw.take(maxOf(maxChars * 4, 4096))
+    var masked = OPERATION_SECRET_AUTH_RE.replace(bounded) { m -> "${m.groupValues[1]}$OP_MASK" }
+    masked = OPERATION_SECRET_INLINE_RE.replace(masked, OP_MASK)
+    masked = OPERATION_SECRET_URL_CRED_RE.replace(masked) { m -> "${m.groupValues[1]}$OP_MASK${m.groupValues[2]}" }
+    masked = maskOperationValues(masked, OPERATION_SECRET_CLI_FLAG_RE, unquotedStops = "'\"")
+    masked = maskOperationValues(masked, OPERATION_SECRET_KV_RE, unquotedStops = "'\",;&}{)]")
+    val trimmed = masked.trim()
+    return if (trimmed.length > maxChars) trimmed.take(maxChars) + "…" else trimmed
+}
+
+private fun looksLikeToolJsonError(rawText: String): Boolean {
+    var text = rawText.trim()
+    if (text.startsWith("<untrusted_tool_result")) {
+        val gt = text.indexOf('>')
+        val end = text.lastIndexOf("</untrusted_tool_result>")
+        if (gt in 1 until end) {
+            val inner = text.substring(gt + 1, end).trim()
+            val sep = inner.indexOf("\n\n")
+            text = if (sep >= 0) inner.substring(sep + 2).trim() else inner
+        }
+    }
+    if (!text.startsWith("{")) return false
+    val parsed = runCatching { JSONObject(text) }.getOrNull() ?: return false
+    if (parsed.opt("success") == false || parsed.optBoolean("is_error", false)) return true
+    val err = parsed.opt("error")
+    if (err is String && err.isNotBlank()) return true
+    if (err is JSONObject && err.length() > 0) return true
+    for (codeKey in listOf("exit_code", "returncode", "return_code")) {
+        val v = parsed.opt(codeKey)
+        if (v is Number && v.toInt() != 0) return true
+    }
+    return false
+}
+
+private data class OperationGroupTimelineItem(
+    val groupKey: String,
+    val count: Int,
+    val failedCount: Int,
+    val timeRangeLabel: String?,
+    val fromRowId: String?,
+    val toRowId: String?,
+    val inlineSteps: List<ChatOperationStep>,
+)
+
+internal fun buildOperationSteps(
+    toolRows: List<JSONObject>,
+    zone: ZoneId = ZoneId.systemDefault(),
+): List<ChatOperationStep> {
+    return toolRows.mapIndexedNotNull { idx, row ->
+        val meta = row.optJSONObject("display_metadata")
+        val name = row.optString("name").ifBlank {
+            row.optString("tool_name").ifBlank {
+                meta?.optString("tool_name").orEmpty()
+            }
+        }.trim()
+        val displayTitle = name.ifBlank { "tool" }
+        val rawContent = listOfNotNull(
+            (row.opt("display_content") as? String)?.takeIf { it.isNotBlank() },
+            (row.opt("context") as? String)?.takeIf { it.isNotBlank() },
+            (row.opt("content") as? String)?.takeIf { it.isNotBlank() },
+            (row.opt("text") as? String)?.takeIf { it.isNotBlank() },
+            (row.opt("result_preview") as? String)?.takeIf { it.isNotBlank() },
+            meta?.optString("result_preview")?.takeIf { it.isNotBlank() },
+        ).firstOrNull().orEmpty()
+        val explicitStatus = row.optString("status").ifBlank { meta?.optString("status").orEmpty() }.lowercase()
+        val status = when {
+            row.optBoolean("is_error", false) || meta?.optBoolean("is_error", false) == true -> "failed"
+            explicitStatus in setOf("failed", "error") -> "failed"
+            explicitStatus == "running" -> "running"
+            looksLikeToolJsonError(rawContent) -> "failed"
+            else -> "completed"
+        }
+        val argsRaw = buildString {
+            val argsObj = row.optJSONObject("arguments")
+                ?: row.optJSONObject("tool_args")
+                ?: row.optJSONObject("args")
+                ?: meta?.optJSONObject("arguments")
+                ?: meta?.optJSONObject("args")
+            if (argsObj != null) {
+                val keys = argsObj.keys()
+                val parts = mutableListOf<String>()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = if (OPERATION_SECRET_KEY_RE.containsMatchIn(k)) "[REDACTED]" else argsObj.opt(k)?.toString().orEmpty()
+                    if (v.isNotBlank()) parts += "$k=${redactOperationText(v, 90)}"
+                }
+                append(parts.joinToString(", "))
+            } else {
+                val str = listOfNotNull(
+                    meta?.optString("args_summary")?.takeIf { it.isNotBlank() },
+                    row.optString("args_summary").takeIf { it.isNotBlank() },
+                    row.optString("arguments").takeIf { it.isNotBlank() },
+                    row.optString("tool_args").takeIf { it.isNotBlank() },
+                    row.optString("args").takeIf { it.isNotBlank() },
+                ).firstOrNull().orEmpty()
+                append(redactOperationText(str, 180))
+            }
+        }.trim()
+        val resultPreview = redactOperationText(rawContent, 800)
+        val rowId = ViewMessageId.of(row)?.let { "${it.type}:${it.literal}" } ?: "op-$idx"
+        val timestampLabel = ChatTimelineFormatting.extractMessageInstant(row, zone)
+            ?.let { ChatTimelineFormatting.formatTimeHms(it, zone) }
+        ChatOperationStep(
+            id = "$rowId:$idx",
+            toolName = displayTitle,
+            status = status,
+            argsSummary = argsRaw.takeIf { it.isNotBlank() },
+            resultPreview = resultPreview.takeIf { it.isNotBlank() },
+            timestamp = timestampLabel,
+        )
+    }
+}
+
+@Composable
+private fun OperationsTimelineList(
+    steps: List<ChatOperationStep>,
+    allowCopy: Boolean,
+    onCopyResult: (String) -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 6.dp)
+            .testTag("OperationsTimelineList"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        steps.forEachIndexed { idx, step ->
+            key(step.id) {
+                var showResult by remember(step.id) { mutableStateOf(false) }
+                val statusLabel = when (step.status) {
+                    "running" -> tr(R.string.ops_status_running)
+                    "failed" -> tr(R.string.ops_status_failed)
+                    else -> tr(R.string.ops_status_completed)
+                }
+                val statusColor = when (step.status) {
+                    "running" -> MaterialTheme.colorScheme.primary
+                    "failed" -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val timeAndDuration = listOfNotNull(
+                    step.timestamp?.takeIf { it.isNotBlank() },
+                    step.durationLabel?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    tonalElevation = 1.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth().testTag("OperationStepCard_$idx"),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${idx + 1}. ${step.toolName}",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (timeAndDuration.isNotBlank()) {
+                                Text(
+                                    timeAndDuration,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(start = 6.dp)
+                                        .testTag("OperationStepTimestamp_$idx"),
+                                )
+                            }
+                            Text(
+                                statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                        val argsText = step.argsSummary?.takeIf { it.isNotBlank() }
+                        if (argsText != null) {
+                            Text(
+                                argsText,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val resultText = step.resultPreview?.takeIf { it.isNotBlank() }
+                        if (resultText != null) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(
+                                    onClick = { showResult = !showResult },
+                                    modifier = Modifier.heightIn(min = 36.dp).testTag("OperationResultToggle_$idx"),
+                                ) {
+                                    Text(
+                                        if (showResult) tr(R.string.ops_hide_result) else tr(R.string.ops_show_result),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                                if (showResult && allowCopy) {
+                                    TextButton(
+                                        onClick = { onCopyResult(resultText) },
+                                        modifier = Modifier.heightIn(min = 36.dp).testTag("OperationCopyResult_$idx"),
+                                    ) {
+                                        Text(tr(R.string.ops_copy_result), style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                            if (showResult) {
+                                Text(
+                                    resultText,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                        .padding(8.dp)
+                                        .testTag("OperationResultBody_$idx"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

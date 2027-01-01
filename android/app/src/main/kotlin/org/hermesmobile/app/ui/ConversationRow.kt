@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -54,6 +56,7 @@ fun ConversationRow(
     activeAnimation: ActiveChatAnimation = ActiveChatAnimation.COMET,
     light: Boolean = false,
     accentSelection: AccentSelection? = null,
+    reducedMotionOverride: Boolean? = null,
     onSelect: () -> Unit,
 ) {
     val presentation = sessionPresentation(row, hasDraft = hasDraft, livePendingCount = pendingCount)
@@ -74,12 +77,14 @@ fun ConversationRow(
     }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val reducedMotion = remember(context) { runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0f }.getOrDefault(true) }
+    val reducedMotion = reducedMotionOverride ?: remember(context) { runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0f }.getOrDefault(true) }
     val active = presentation?.runningArc == true
     Box(
         Modifier.fillMaxWidth().padding(vertical = 3.dp)
             .background(
-                if (active) accentPalette.cardBg else if (selected) Color(0x11888888) else Color.Transparent,
+                if (active) accentPalette.cardBg
+                else if (selected) accentPalette.core.copy(alpha = if (light) 0.11f else 0.16f)
+                else Color.Transparent,
                 RoundedCornerShape(12.dp),
             )
             .combinedClickable(
@@ -92,6 +97,17 @@ fun ConversationRow(
                 },
             ),
     ) {
+        if (selected && !active) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 2.dp)
+                    .width(3.dp)
+                    .height(32.dp)
+                    .background(accentPalette.core, RoundedCornerShape(99.dp))
+                    .testTag("SelectedConversationIndicator"),
+            )
+        }
         ActiveChatGlowBorder(
             active = active,
             selected = selected,

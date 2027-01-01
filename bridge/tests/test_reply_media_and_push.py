@@ -522,14 +522,18 @@ def test_reply_media_sentence_period_bold_table_escaped_tool_carry_and_workspace
     img_table = ws / 'banner.png'
     img_tool = ws / 'shot.png'
     old_pdf = ws / 'report.pdf'
+    expired_pdf = ws / 'expired.pdf'
     for p in (img_period, img_bold, img_table, img_tool):
         p.write_bytes(PNG_BYTES)
     old_pdf.write_bytes(b'%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n')
+    expired_pdf.write_bytes(b'%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n')
 
-    # Make all workspace files 3 days old: images must STILL be served (<= 30 days), PDF must be rejected (> 60 min).
+    # Sprint I (FR-058): 3-day-old workspace images & PDFs are BOTH served (<= 30 days); 31-day-old PDF is rejected.
     three_days_ago = time.time() - 3 * 86400
+    thirty_one_days_ago = time.time() - 31 * 86400
     for p in (img_period, img_bold, img_table, img_tool, old_pdf):
         os.utime(p, (three_days_ago, three_days_ago))
+    os.utime(expired_pdf, (thirty_one_days_ago, thirty_one_days_ago))
 
     reg = ReplyMediaRegistry(allowed_roots=(), allow_workspace=True)
     reg.sync_profile_workspace_roots({'prof_w': [ws]})
@@ -557,7 +561,8 @@ def test_reply_media_sentence_period_bold_table_escaped_tool_carry_and_workspace
                     f'Zapisałem wykres w {img_period}.\n'
                     f'Podgląd: **{escaped_bold}**\n'
                     f'| Plik | {img_table} |\n'
-                    f'MEDIA: {old_pdf}'
+                    f'MEDIA: {old_pdf}\n'
+                    f'MEDIA: {expired_pdf}'
                 ),
             },
         ],
@@ -567,14 +572,18 @@ def test_reply_media_sentence_period_bold_table_escaped_tool_carry_and_workspace
     assert 'display_metadata' not in enriched['messages'][1]
     refs = enriched['messages'][2]['display_metadata']['reply_media']
     names = {r['filename'] for r in refs}
-    assert names == {'chart.png', 'diagram.png', 'banner.png', 'shot.png'}
-    assert 'report.pdf' not in names
+    assert names == {'chart.png', 'diagram.png', 'banner.png', 'shot.png', 'report.pdf'}
+    assert 'expired.pdf' not in names
 
-    # Reading a 3-day-old workspace image succeeds
+    # Reading 3-day-old workspace images & PDF succeeds
     for ref in refs:
         meta, data = reg.read(ref['media_id'], profile_ref='prof_w', device_id='dev-1')
-        assert meta['kind'] == 'image'
-        assert data == PNG_BYTES
+        if ref['filename'] == 'report.pdf':
+            assert meta['kind'] == 'file'
+            assert data.startswith(b'%PDF-')
+        else:
+            assert meta['kind'] == 'image'
+            assert data == PNG_BYTES
 
     # Verify 25 MiB image limit constant
     assert MAX_REPLY_IMAGE_BYTES == 25 * 1024 * 1024

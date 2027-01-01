@@ -5,11 +5,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One monotonic budget, including mutex/auth waits and every retry, never renewed per page. */
-internal class ViewReadBudget {
-    @Volatile private var deadlineNanos = System.nanoTime() + 4_900_000_000L
+internal class ViewReadBudget(timeoutMs: Long = DEFAULT_READ_BUDGET_MS) {
+    @Volatile private var deadlineNanos = System.nanoTime() + timeoutMs.coerceIn(500L, 60_000L) * 1_000_000L
     @Volatile private var cancelled = false
     private val calls = mutableSetOf<Call>()
     private var pages = 0
+
+    companion object {
+        const val DEFAULT_READ_BUDGET_MS = 15_000L
+        const val AUTH_GRANT_BUDGET_MS = 20_000L
+    }
 
     fun remainingMillis(): Long = ((deadlineNanos - System.nanoTime()) / 1_000_000).coerceAtLeast(0)
     fun expired(): Boolean = System.nanoTime() >= deadlineNanos

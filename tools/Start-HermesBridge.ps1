@@ -11,7 +11,8 @@ param(
     [switch]$Background,
     [switch]$RegisterAutostart,
     [switch]$RemoveAutostart,
-    [switch]$KeepAlive
+    [switch]$KeepAlive,
+    [switch]$ReplaceRunning
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,6 +49,57 @@ function Test-SafeRegularFile([string]$Path) {
         $cur = $parent
     }
     return $true
+}
+
+function Stop-ExistingBridgeProcesses {
+    $stoppedPids = @()
+    try {
+        $currentIdentity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $currentUserShort = $env:USERNAME
+        $procs = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue
+        foreach ($p in $procs) {
+            if (-not $p -or $p.ProcessId -eq $PID) { continue }
+            $cmd = [string]$p.CommandLine
+            if (-not $cmd) { continue }
+            if (($cmd -notlike '*desktop_port_server.py*') -or ($cmd -notlike '*--app-config*')) { continue }
+            $sameUser = $false
+            try {
+                $owner = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction Stop
+                if ($owner -and $owner.ReturnValue -eq 0 -and $owner.User) {
+                    $ownerFull = if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { [string]$owner.User }
+                    if ($currentIdentity -and ($ownerFull -ieq $currentIdentity)) {
+                        $sameUser = $true
+                    } elseif ($currentUserShort -and ($owner.User -ieq $currentUserShort) -and (-not $owner.Domain)) {
+                        $sameUser = $true
+                    }
+                }
+            } catch {
+                $sameUser = $false
+            }
+            if (-not $sameUser) { continue }
+            try {
+                Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+                $stoppedPids += [int]$p.ProcessId
+            } catch {
+            }
+        }
+        if ($stoppedPids.Count -gt 0) {
+            $deadline = (Get-Date).AddSeconds(5)
+            while ((Get-Date) -lt $deadline) {
+                $stillAlive = $false
+                foreach ($spid in $stoppedPids) {
+                    if (Get-Process -Id $spid -ErrorAction SilentlyContinue) {
+                        $stillAlive = $true
+                        break
+                    }
+                }
+                if (-not $stillAlive) { break }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+    } catch {
+    }
+    return $stoppedPids
 }
 
 $StartupDir = [Environment]::GetFolderPath('Startup')
@@ -91,16 +143,23 @@ if ($RegisterAutostart) {
 }
 
 if ($Background) {
+    if ($ReplaceRunning) {
+        $null = Stop-ExistingBridgeProcesses
+    }
     $Launcher = if (Test-SafeRegularFile $PyWExe) { $PyWExe } else { $PyExe }
     $QuotedArgs = "-I -B `"$ServerScript`" --app-config `"$AppConfig`"$FollowFlag"
     $Proc = Start-Process -FilePath $Launcher -ArgumentList $QuotedArgs -WorkingDirectory $ProjectRoot -WindowStyle Hidden -PassThru
     Start-Sleep -Milliseconds 1200
     if ($Proc.HasExited -and $Proc.ExitCode -ne 0) {
-        Write-Error "Hermes Mobile Bridge zakończył się natychmiast z kodem $($Proc.ExitCode). Sprawdź konfigurację (.\setup.ps1 repair)."
+        [Console]::Error.WriteLine("Hermes Mobile Bridge exited immediately with code $($Proc.ExitCode). Check configuration (.\setup.ps1 repair).")
         exit $Proc.ExitCode
     }
     Write-Host 'Uruchomiono Hermes Mobile Bridge w tle.'
     exit 0
+}
+
+if ($ReplaceRunning) {
+    $null = Stop-ExistingBridgeProcesses
 }
 
 if ($KeepAlive) {

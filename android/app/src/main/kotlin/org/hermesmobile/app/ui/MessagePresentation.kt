@@ -87,6 +87,12 @@ private val TRAILING_BLOCK_ENDS = listOf(
 )
 private val SKILL_NAME_RE = Regex("^\\[IMPORTANT: The user has invoked the \"([^\"]*)\"")
 private val AUTO_LOAD_NAME_RE = Regex("^\\[IMPORTANT: The \"([^\"]*)\"")
+private val WHITESPACE_RE = Regex("\\s+")
+private val REPLY_MEDIA_ID_RE = Regex("rm_[0-9a-f]{32}")
+private val MD_MEDIA_RE = Regex("!?\\[[^\\]]*\\]\\(#media:[^)\\n]+\\)", RegexOption.IGNORE_CASE)
+private val MEDIA_LINE_RE = Regex("(?m)^[ \\t]*[`\"'*]*MEDIA:[^\\n]*\\n?", RegexOption.IGNORE_CASE)
+private val MEDIA_INLINE_RE = Regex("(?<![#\\w])[`\"'*]*MEDIA:\\s*(?:`[^`\\n]+`|\"[^\"\\n]+\"|'[^'\\n]+'|[^\\s`\"\\n]+)[`\"'*]*", RegexOption.IGNORE_CASE)
+private val MULTI_NL_RE = Regex("\\n{3,}")
 
 private fun cutSkillBetween(text: String, marker: String, stopMarker: String, fromEnd: Boolean): String {
     val idx = if (fromEnd) text.lastIndexOf(marker) else text.indexOf(marker)
@@ -94,7 +100,7 @@ private fun cutSkillBetween(text: String, marker: String, stopMarker: String, fr
     val tail = text.substring(idx + marker.length)
     val stop = tail.indexOf(stopMarker)
     val part = (if (stop >= 0) tail.substring(0, stop) else tail).substringBefore(SKILL_EXCERPT_JOINT)
-    return part.trim().replace(Regex("\\s+"), " ")
+    return part.trim().replace(WHITESPACE_RE, " ")
 }
 
 /** Collapse Stock Hermes slash-skill or auto-loaded skill scaffolding to what the user actually typed. */
@@ -112,7 +118,7 @@ internal fun collapseSkillInvocation(text: String): String {
             val cut = tail.indexOf(blockEnd)
             tail = if (cut >= 0) tail.substring(cut + blockEnd.length).trimStart() else ""
         }
-        val cleaned = tail.trim().replace(Regex("\\s+"), " ")
+        val cleaned = tail.trim().replace(WHITESPACE_RE, " ")
         return when {
             cleaned.isNotEmpty() -> cleaned
             name.isNotEmpty() -> "/$name"
@@ -182,7 +188,7 @@ fun presentMessage(message: JSONObject, language: AppLanguage = AppLanguage.PL):
         (0 until arr.length()).mapNotNull { i ->
             val item = arr.optJSONObject(i) ?: return@mapNotNull null
             val mid = item.optString("media_id")
-            if (!mid.matches(Regex("rm_[0-9a-f]{32}"))) return@mapNotNull null
+            if (!REPLY_MEDIA_ID_RE.matches(mid)) return@mapNotNull null
             val mime = item.optString("mime").ifBlank { "application/octet-stream" }
             val kind = item.optString("kind").ifBlank {
                 when {
@@ -211,10 +217,10 @@ fun presentMessage(message: JSONObject, language: AppLanguage = AppLanguage.PL):
     val replyFiles = allReplyMedia.filter { !it.isImage && !it.isVideo }
     val cleanedText = if (allReplyMedia.isNotEmpty()) {
         rawText
-            .replace(Regex("!?\\[[^\\]]*\\]\\(#media:[^)\\n]+\\)", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("(?m)^[ \\t]*[`\"'*]*MEDIA:[^\\n]*\\n?", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("(?<![#\\w])[`\"'*]*MEDIA:\\s*(?:`[^`\\n]+`|\"[^\"\\n]+\"|'[^'\\n]+'|[^\\s`\"\\n]+)[`\"'*]*", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\n{3,}"), "\n\n")
+            .replace(MD_MEDIA_RE, "")
+            .replace(MEDIA_LINE_RE, "")
+            .replace(MEDIA_INLINE_RE, "")
+            .replace(MULTI_NL_RE, "\n\n")
             .trim()
     } else rawText
     val text = if (role == "user") collapseSkillInvocation(cleanedText) else cleanedText

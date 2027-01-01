@@ -14,6 +14,8 @@ internal data class ProfileConversation(val key: ProfileConversationKey, val met
 
     fun isPinned(): Boolean = metadata.optBoolean("pinned", false)
 
+    fun isRunning(): Boolean = metadata.optString("state").equals("running", ignoreCase = true)
+
     fun isUnread(): Boolean = metadata.optBoolean("unread", false)
 
     fun pendingCount(): Int {
@@ -70,6 +72,51 @@ internal data class ProfilePendingClarify(
     val responding: Boolean = false,
 )
 
+internal const val MAX_PENDING_ATTACHMENTS = 5
+
+internal data class ChatOperationStep(
+    val id: String,
+    val toolName: String,
+    val argsSummary: String? = null,
+    val status: String = "completed", // running | completed | failed
+    val resultPreview: String? = null,
+    val timestamp: String? = null,
+    val durationLabel: String? = null,
+)
+
+/** Ephemeral RAM-only on-demand state for a collapsed `operation_group` pill (never cached to disk). */
+internal data class OperationGroupState(
+    val steps: List<ChatOperationStep> = emptyList(),
+    val total: Int = 0,
+    val hasMore: Boolean = false,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val loadedOnce: Boolean = false,
+    val notFound: Boolean = false,
+    val nextOffset: Int = 0,
+)
+
+internal data class ProfileProjectOption(
+    val projectId: String,
+    val label: String,
+    val sessionCount: Int = 0,
+)
+
+internal data class PcHealthStatus(
+    val connected: Boolean,
+    val backendMode: String = "stock",
+    val bridgeUptimeSeconds: Long = 0L,
+    val voiceLocalAvailable: Boolean = false,
+    val tlsCertExpiresAt: String? = null,
+    val tlsCertDaysRemaining: Int? = null,
+    val tlsCertWarning: Boolean = false,
+    val tlsCertRestartRequired: Boolean = false,
+    val latencyMs: Long? = null,
+    val checkedAtMs: Long = 0L,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
 internal data class ProfileAttachmentDraft(
     val artifactId: String,
     val filename: String,
@@ -104,6 +151,7 @@ internal data class ProfileVoiceDraftState(
     val error: String? = null,
     val lookupAvailable: Boolean = false,
     val directSubmissionId: String? = null,
+    val fromLiveVoice: Boolean = false,
 )
 
 internal data class ProfileSpeechState(
@@ -185,6 +233,8 @@ internal data class ProfileChat(
     val activeTool: String? = null,
     val executionStage: String? = null,
     val streamingText: String? = null,
+    val liveOperations: List<ChatOperationStep> = emptyList(),
+    val operationGroups: Map<String, OperationGroupState> = emptyMap(),
     val controls: ProfileSessionControls? = null,
     val skills: List<ProfileSkillItem> = emptyList(),
     val skillsLoaded: Boolean = false,
@@ -195,13 +245,24 @@ internal data class ProfileChat(
     val pendingApprovals: List<ProfilePendingApproval> = emptyList(),
     val pendingClarifies: List<ProfilePendingClarify> = emptyList(),
     val pendingAttachment: ProfileAttachmentDraft? = null,
+    val pendingAttachments: List<ProfileAttachmentDraft> = emptyList(),
     val uploadingAttachment: Boolean = false,
     val retryShare: ValidatedAttachment? = null,
+    val sessionFiles: List<org.hermesmobile.app.ui.ReplyImageRef> = emptyList(),
+    val sessionFilesLoading: Boolean = false,
     val voiceDraft: ProfileVoiceDraftState? = null,
     val speech: ProfileSpeechState? = null,
     val liveReady: Boolean = false,
     val lastConfirmedAt: java.time.ZonedDateTime? = null,
-)
+) {
+    /** Unified list of up to 5 staged attachments (backward-compatible with single pendingAttachment). */
+    val effectiveAttachments: List<ProfileAttachmentDraft>
+        get() = when {
+            pendingAttachments.isNotEmpty() -> pendingAttachments
+            pendingAttachment != null -> listOf(pendingAttachment)
+            else -> emptyList()
+        }
+}
 
 /** Per-device server-side push filter (FR-053), mirrored from `GET/PUT /mobile/v1/push/preferences`. */
 internal data class ProfilePushPreferences(
@@ -214,7 +275,12 @@ internal data class ProfilePushPreferences(
     val error: String? = null,
 )
 
-internal data class PendingProfileCreate(val profileRef: String, val title: String, val requestId: String)
+internal data class PendingProfileCreate(
+    val profileRef: String,
+    val title: String,
+    val requestId: String,
+    val projectId: String? = null,
+)
 
 internal data class ProfileReadState(
     val enabled: Boolean = false,
@@ -240,6 +306,11 @@ internal data class ProfileReadState(
     val connectionCheckLatencyMs: Long? = null,
     val connectionCheckError: String? = null,
     val connectionCheckTime: String? = null,
+    val pcHealth: PcHealthStatus? = null,
+    val pcHealthLoading: Boolean = false,
+    val projectsByProfile: Map<String, List<ProfileProjectOption>> = emptyMap(),
+    val projectsLoading: Boolean = false,
+    val liveStreamConnected: Boolean = false,
     val pendingCreate: PendingProfileCreate? = null,
     val openChatEvent: Long = 0L,
     val inventoryConfirmed: Boolean = false,
@@ -252,12 +323,26 @@ internal data class ProfileReadState(
         queued.filter { it.profileRef == ref && it.sessionId == sessionId }
 }
 
+internal enum class LiveAuthRefreshResult {
+    REFRESHED,
+    TRANSIENT_ERROR,
+    PERMANENT_FAILURE,
+}
+
 internal interface ProfileReadSource {
     suspend fun supported(): Boolean
     suspend fun writesSupported(): Boolean = false
     suspend fun catalog(): JSONObject
     suspend fun inventory(ref: String, cursor: String?): JSONObject
     suspend fun history(ref: String, session: String, cursor: String?): JSONObject
+    suspend fun sessionOperations(
+        ref: String,
+        sessionId: String,
+        fromRowId: String,
+        toRowId: String,
+        offset: Int = 0,
+        limit: Int = 30,
+    ): JSONObject = JSONObject().put("operations", JSONArray()).put("total", 0).put("has_more", false)
     suspend fun submit(ref: String, session: String, submissionId: String, text: String): JSONObject =
         throw UnsupportedOperationException("Profile writes unsupported")
     suspend fun submitWithAttachments(
@@ -274,15 +359,33 @@ internal interface ProfileReadSource {
         text: String,
         attachments: List<String>,
         expectedVisibleHead: String?,
-    ): JSONObject = if (attachments.isNotEmpty()) {
-        submitWithAttachments(ref, session, submissionId, text, attachments)
-    } else {
-        submit(ref, session, submissionId, text)
+        onWireStart: (() -> Unit)? = null,
+    ): JSONObject {
+        onWireStart?.invoke()
+        return if (attachments.isNotEmpty()) {
+            submitWithAttachments(ref, session, submissionId, text, attachments)
+        } else {
+            submit(ref, session, submissionId, text)
+        }
     }
     suspend fun receipt(ref: String, submissionId: String): JSONObject =
         throw UnsupportedOperationException("Profile writes unsupported")
     suspend fun createSession(ref: String, title: String, requestId: String): JSONObject =
         throw UnsupportedOperationException("Profile create unsupported")
+    suspend fun createSessionInProject(ref: String, title: String, requestId: String, projectId: String?): JSONObject =
+        createSession(ref, title, requestId)
+    suspend fun projects(ref: String): JSONObject =
+        JSONObject().put("projects", JSONArray())
+    suspend fun sessionFiles(ref: String, sessionId: String): JSONObject =
+        JSONObject().put("files", JSONArray())
+    suspend fun deleteArtifact(ref: String, artifactId: String) {}
+    suspend fun pcHealth(): JSONObject = JSONObject()
+    fun openLiveStream(
+        onMessage: (String) -> Unit,
+        onConnected: () -> Unit,
+        onClosed: (Int) -> Unit,
+    ): okhttp3.WebSocket? = null
+    suspend fun refreshLiveAuth(): LiveAuthRefreshResult = LiveAuthRefreshResult.PERMANENT_FAILURE
     suspend fun requests(ref: String, sessionId: String): JSONObject =
         JSONObject().put("requests", JSONArray()).put("execution_state", "idle").put("execution_generation", 0)
     suspend fun sessionControls(ref: String, sessionId: String, forceRefresh: Boolean = false): JSONObject =

@@ -17,9 +17,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuOpen
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -68,6 +72,11 @@ fun CleanChatHeader(
     isPrivateProfile: Boolean = false,
     exportUnlocked: Boolean = false,
     onTogglePrivateExport: (() -> Unit)? = null,
+    showBackButton: Boolean = true,
+    onOpenFiles: (() -> Unit)? = null,
+    showSidebarToggle: Boolean = false,
+    sidebarCollapsed: Boolean = false,
+    onToggleSidebar: (() -> Unit)? = null,
 ) {
     var overlay by remember { mutableStateOf<HeaderOverlay?>(null) }
     fun close(expected: HeaderOverlay): Boolean {
@@ -88,11 +97,30 @@ fun CleanChatHeader(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(
-            onClick = onConversations,
-            modifier = Modifier.size(48.dp).testTag("ChatBackButton").semantics { contentDescription = backDesc },
-        ) {
-            Text("←", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+        if (showBackButton) {
+            IconButton(
+                onClick = onConversations,
+                modifier = Modifier.size(48.dp).testTag("ChatBackButton").semantics { contentDescription = backDesc },
+            ) {
+                Text("←", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+            }
+        } else if (showSidebarToggle && onToggleSidebar != null) {
+            val toggleDesc = tr(
+                if (sidebarCollapsed) R.string.tablet_sidebar_show_desc
+                else R.string.tablet_sidebar_hide_desc,
+            )
+            IconButton(
+                onClick = onToggleSidebar,
+                modifier = Modifier.size(48.dp).testTag("TabletSidebarToggleButton").semantics { contentDescription = toggleDesc },
+            ) {
+                Icon(
+                    imageVector = if (sidebarCollapsed) Icons.Default.Menu else Icons.AutoMirrored.Filled.MenuOpen,
+                    contentDescription = null,
+                    tint = colors.onSurface,
+                )
+            }
+        } else {
+            Box(Modifier.size(width = 12.dp, height = 48.dp))
         }
         Column(
             Modifier
@@ -144,6 +172,13 @@ fun CleanChatHeader(
                         },
                         onClick = { if (close(HeaderOverlay.MENU)) onTogglePrivateExport() },
                         modifier = Modifier.heightIn(min = 48.dp).testTag("ChatMenuTogglePrivateExport"),
+                    )
+                }
+                if (onOpenFiles != null) {
+                    DropdownMenuItem(
+                        text = { Text(tr(R.string.chat_menu_files)) },
+                        onClick = { if (close(HeaderOverlay.MENU)) onOpenFiles() },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("ChatMenuFiles"),
                     )
                 }
                 if (onToggleSearch != null) {

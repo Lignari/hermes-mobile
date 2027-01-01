@@ -2,12 +2,14 @@ package org.hermesmobile.app.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -39,6 +41,7 @@ import org.hermesmobile.app.localizedPushStatus
 import org.hermesmobile.app.ui.AppLanguage
 import org.hermesmobile.app.ui.LocalAppLanguage
 import org.hermesmobile.app.ui.components.LanguageFlagSelector
+import org.hermesmobile.app.ui.rememberAdaptiveLayout
 import org.hermesmobile.app.ui.tr
 
 @Composable
@@ -115,18 +118,24 @@ internal fun PairingSetupScreen(
     appLanguage: AppLanguage = LocalAppLanguage.current,
     onSelectLanguage: (AppLanguage) -> Unit = {},
 ) {
+    val layout = rememberAdaptiveLayout()
     if (repository.initialReadFailed) {
-        Column(
-            Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            LanguageFlagSelector(selectedLanguage = appLanguage, onSelect = onSelectLanguage)
-            Text(tr(R.string.initial_read_failure), color = MaterialTheme.colorScheme.error)
-            Button(
-                onClick = repository::retryInitialRead,
-                enabled = !repository.loading && !repository.lockedStorePending,
-                modifier = Modifier.testTag("RetryInitialRead"),
-            ) { Text(tr(R.string.list_retry)) }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier
+                    .then(if (layout.centerNarrowForms) Modifier.widthIn(max = 560.dp) else Modifier)
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                LanguageFlagSelector(selectedLanguage = appLanguage, onSelect = onSelectLanguage)
+                Text(tr(R.string.initial_read_failure), color = MaterialTheme.colorScheme.error)
+                Button(
+                    onClick = repository::retryInitialRead,
+                    enabled = !repository.loading && !repository.lockedStorePending,
+                    modifier = Modifier.testTag("RetryInitialRead"),
+                ) { Text(tr(R.string.list_retry)) }
+            }
         }
         return
     }
@@ -155,10 +164,11 @@ internal fun PairingSetupScreen(
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val formContent: @Composable () -> Unit = {
+        Column(
+            Modifier.fillMaxWidth().padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Image(
                 painter = painterResource(R.drawable.ic_hermes_dark),
@@ -271,5 +281,27 @@ internal fun PairingSetupScreen(
             SubmitPairingButton()
         }
         Text(localizedPushStatus(repository.pushStatusState), style = MaterialTheme.typography.bodySmall)
+    }
+    }
+    if (layout.centerNarrowForms) {
+        Box(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .testTag("TabletCenteredPairingCard"),
+                shape = RoundedCornerShape(16.dp),
+                tonalElevation = 2.dp,
+            ) {
+                formContent()
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            formContent()
+        }
     }
 }

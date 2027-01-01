@@ -126,7 +126,7 @@ internal class DevicePairingController(
     ): String = coroutineScope {
         PairingInvitation.parse(url, cert, "x".repeat(32))
         val localSlot = issuedSlot ?: java.util.concurrent.atomic.AtomicReference<String?>(null)
-        val budget = ViewReadBudget()
+        val budget = ViewReadBudget(ViewReadBudget.AUTH_GRANT_BUDGET_MS)
         val cancelCalls = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
             try {
                 awaitCancellation()
@@ -146,13 +146,24 @@ internal class DevicePairingController(
                         device.verifyCapabilities(gatewayFactory(url, access, cert).call("/capabilities"))
                         access
                     } catch (failure: Throwable) {
-                        localSlot.getAndSet(null)?.let { revokeIssuedBearerBestEffort(url, it, cert) }
+                        // Do not revoke a valid freshly minted token solely because /capabilities timed out on slow roaming.
+                        val isTimeout = failure is java.net.SocketTimeoutException ||
+                            failure is kotlinx.coroutines.TimeoutCancellationException ||
+                            (failure is ViewPageUnavailable && failure.code == "VIEW_BUDGET_EXHAUSTED")
+                        if (!isTimeout) {
+                            localSlot.getAndSet(null)?.let { revokeIssuedBearerBestEffort(url, it, cert) }
+                        }
                         if (failure is HttpFailure && enrolling && failure.code == 503) "" else throw failure
                     }
                 }
             }
         } catch (t: Throwable) {
-            localSlot.getAndSet(null)?.let { revokeIssuedBearerBestEffort(url, it, cert) }
+            val isTimeout = t is java.net.SocketTimeoutException ||
+                t is kotlinx.coroutines.TimeoutCancellationException ||
+                (t is ViewPageUnavailable && t.code == "VIEW_BUDGET_EXHAUSTED")
+            if (!isTimeout) {
+                localSlot.getAndSet(null)?.let { revokeIssuedBearerBestEffort(url, it, cert) }
+            }
             throw t
         } finally {
             cancelCalls.cancel()

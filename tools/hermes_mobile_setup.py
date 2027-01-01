@@ -17,15 +17,19 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import time
+import tomllib
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN_TARGET_NAMES = frozenset({'state.db', 'state.db-wal', 'state.db-shm', '.env', 'auth.json'})
+_NO_WINDOW_KW = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' and hasattr(subprocess, 'CREATE_NO_WINDOW') else {}
 DEFAULT_CHANNEL_GATES = {
     'appearance': True,
     'branch': False,
@@ -542,6 +546,7 @@ def _is_hermes_running() -> bool:
             [_system32_exe('tasklist.exe'), '/FI', 'IMAGENAME eq Hermes.exe', '/FO', 'CSV', '/NH'],
             stderr=subprocess.DEVNULL,
             timeout=4,
+            **_NO_WINDOW_KW,
         ).decode('cp852', errors='replace')
         return 'Hermes.exe' in out
     except Exception:
@@ -754,7 +759,7 @@ def _probe_bridge_health(url: str) -> dict:
             return {'reachable': False, 'error': 'INVALID_URL_SCHEME'}
         if not _is_tailscale_host_or_ip(parsed.hostname):
             return {'reachable': False, 'error': 'DISALLOWED_HOST'}
-        opener = urllib.request.build_opener(_NoRedirectHandler())
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
         req = urllib.request.Request(url, method='GET')
         with opener.open(req, timeout=4) as resp:
             raw = resp.read(4096)
@@ -944,6 +949,7 @@ def lock_private_dir_acl(project_root: Path) -> dict:
         capture_output=True,
         timeout=20,
         check=False,
+        **_NO_WINDOW_KW,
     )
     checked = _check_private_dir_acl(project_root)
     if not checked.get('restricted') and checked.get('broad_principals'):
@@ -954,6 +960,7 @@ def lock_private_dir_acl(project_root: Path) -> dict:
                     capture_output=True,
                     timeout=20,
                     check=False,
+                    **_NO_WINDOW_KW,
                 )
         checked = _check_private_dir_acl(project_root)
     # Reset explicit ACLs on existing descendants so subdirectories and files cleanly
@@ -971,6 +978,7 @@ def lock_private_dir_acl(project_root: Path) -> dict:
                 capture_output=True,
                 timeout=20,
                 check=False,
+                **_NO_WINDOW_KW,
             )
     if proc.returncode != 0 and not checked.get('restricted'):
         checked['restricted'] = False
@@ -988,6 +996,7 @@ def _detect_tailscale() -> dict:
             capture_output=True,
             timeout=4,
             check=False,
+            **_NO_WINDOW_KW,
         )
         if proc.returncode != 0 or not proc.stdout:
             return {'cli_found': True, 'hostname': None, 'bind': None}
@@ -1042,7 +1051,7 @@ def _probe_python_313(exe: str | Path | None) -> tuple[bool, str | None]:
         'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")',
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False, **_NO_WINDOW_KW)
         if proc.returncode != 0:
             return False, None
         ver = (proc.stdout or '').strip().splitlines()[0].strip()
@@ -1400,6 +1409,685 @@ def _bridge_connection_state(health: dict | None, stock: dict | None) -> str:
     return 'unavailable'
 
 
+def read_bridge_version(project_root: Path) -> str | None:
+    """Safely read Bridge version from bridge/pyproject.toml (pure stdlib)."""
+    try:
+        pyproject = project_root / 'bridge' / 'pyproject.toml'
+        if _has_reparse_between(project_root, pyproject) or not pyproject.is_file():
+            return None
+        st = pyproject.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+            return None
+        raw = pyproject.read_bytes()
+        data = tomllib.loads(raw.decode('utf-8'))
+        proj = data.get('project') if isinstance(data, dict) else None
+        ver = proj.get('version') if isinstance(proj, dict) else None
+        if isinstance(ver, str) and ver.strip():
+            return ver.strip()
+    except Exception:
+        pass
+    return None
+
+
+def _bridge_lock_fingerprint(project_root: Path) -> str | None:
+    """Compute SHA-256 fingerprint of bridge lockfile(s) to detect outdated .venv dependencies."""
+    bridge_dir = project_root / 'bridge'
+    for name in ('uv.lock', 'requirements-runtime.lock'):
+        cand = bridge_dir / name
+        try:
+            if not _has_reparse_between(project_root, cand) and cand.is_file():
+                return f'{name}:{sha256_file(cand)}'
+        except OSError:
+            continue
+    return None
+
+
+def _write_bridge_venv_lock_stamp(project_root: Path) -> None:
+    fp = _bridge_lock_fingerprint(project_root)
+    if not fp:
+        return
+    venv_dir = project_root / 'bridge' / '.venv'
+    if not venv_dir.is_dir() or _has_reparse_between(project_root, venv_dir):
+        return
+    stamp = venv_dir / '.hermes-lock.sha256'
+    if _is_reparse_or_link(stamp):
+        return
+    try:
+        stamp.write_text(fp + '\n', encoding='utf-8')
+    except OSError:
+        pass
+
+
+def _is_bridge_venv_outdated(project_root: Path, bridge_venv: Path | None) -> bool:
+    if bridge_venv is None:
+        return False
+    expected = _bridge_lock_fingerprint(project_root)
+    if not expected:
+        return False
+    stamp = project_root / 'bridge' / '.venv' / '.hermes-lock.sha256'
+    try:
+        if _has_reparse_between(project_root, stamp) or not stamp.is_file():
+            return False
+        current = stamp.read_text(encoding='utf-8').strip()
+        return bool(current and current != expected)
+    except OSError:
+        return False
+
+
+def _extract_bridge_paths_from_cmdline(cmdline: str) -> tuple[str | None, str | None]:
+    """Extract (project_root, app_config) from a desktop_port_server.py command line."""
+    if not cmdline:
+        return None, None
+    app_config: str | None = None
+    m_cfg = re.search(r'--app-config\s+(?:"([^"]+)"|\'([^\']+)\'|(\S+))', cmdline)
+    if m_cfg:
+        app_config = next((g for g in m_cfg.groups() if g), None)
+    proj_root: str | None = None
+    if app_config and not _is_unc_or_device(app_config):
+        cfg_p = Path(app_config)
+        if cfg_p.name.lower() == 'desktop-app.json' and cfg_p.parent.name.lower() == 'desktop':
+            proj_root = str(cfg_p.parent.parent)
+    if not proj_root:
+        m_srv = re.search(r'(?:"([^"]*desktop_port_server\.py)"|\'([^\']*desktop_port_server\.py)\'|(\S*desktop_port_server\.py))', cmdline, re.IGNORECASE)
+        if m_srv:
+            srv_raw = next((g for g in m_srv.groups() if g), None)
+            if srv_raw and not _is_unc_or_device(srv_raw):
+                srv_p = Path(srv_raw)
+                if srv_p.parent.name.lower() == 'tools':
+                    proj_root = str(srv_p.parent.parent)
+    return proj_root, app_config
+
+
+def find_running_bridge_processes() -> list[dict]:
+    """Return same-user running Hermes Mobile Bridge processes (python/pythonw desktop_port_server.py)."""
+    if os.name != 'nt':
+        return []
+    ps_exe = str(Path(os.environ.get('SYSTEMROOT') or r'C:\Windows') / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
+    if not Path(ps_exe).is_file():
+        return []
+    ps_script = (
+        "$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name; "
+        "$meShort = $env:USERNAME; "
+        "$out = @(); "
+        "$procs = Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" -ErrorAction SilentlyContinue; "
+        "foreach ($p in $procs) { "
+        "  $cmd = [string]$p.CommandLine; "
+        "  if (-not $cmd -or ($cmd -notlike '*desktop_port_server.py*') -or ($cmd -notlike '*--app-config*')) { continue }; "
+        "  $ok = $false; "
+        "  try { "
+        "    $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction Stop; "
+        "    if ($o -and $o.ReturnValue -eq 0 -and $o.User) { "
+        "      $full = if ($o.Domain) { \"$($o.Domain)\\$($o.User)\" } else { [string]$o.User }; "
+        "      if (($me -and ($full -ieq $me)) -or ($meShort -and ($o.User -ieq $meShort) -and (-not $o.Domain))) { $ok = $true } "
+        "    } "
+        "  } catch { $ok = $false }; "
+        "  if ($ok) { $out += [PSCustomObject]@{ pid = [int]$p.ProcessId; command_line = $cmd } } "
+        "}; "
+        "if ($out.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $out -Compress }"
+    )
+    try:
+        proc = subprocess.run(
+            [ps_exe, '-NoProfile', '-NonInteractive', '-Command', ps_script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            **_NO_WINDOW_KW,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        parsed = json.loads(proc.stdout.strip())
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        if not isinstance(parsed, list):
+            return []
+        results: list[dict] = []
+        for item in parsed:
+            if not isinstance(item, dict) or not isinstance(item.get('pid'), int):
+                continue
+            cmd = str(item.get('command_line') or '')
+            proj_root, app_cfg = _extract_bridge_paths_from_cmdline(cmd)
+            results.append({
+                'pid': item['pid'],
+                'project_root': proj_root,
+                'app_config': app_cfg,
+                'command_line': cmd,
+            })
+        return results
+    except Exception:
+        return []
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def stop_running_bridges(timeout_s: float = 5.0, *, target_root: Path | None = None) -> dict:
+    """Stop same-user running Hermes Mobile Bridge processes (never touches Hermes.exe)."""
+    procs = find_running_bridge_processes()
+    target_norm = os.path.normcase(str(Path(target_root).resolve())) if target_root is not None else None
+    pids: list[int] = []
+    my_pid = os.getpid()
+    for p in procs:
+        pid = p.get('pid')
+        if not isinstance(pid, int) or pid <= 0 or pid == my_pid:
+            continue
+        if target_norm is not None:
+            pr = p.get('project_root')
+            if not pr or os.path.normcase(str(Path(pr).resolve(strict=False))) != target_norm:
+                continue
+        if pid not in pids:
+            pids.append(pid)
+    if not pids:
+        return {'stopped_pids': [], 'remaining_pids': [], 'all_stopped': True}
+
+    if os.name == 'nt':
+        ps_exe = str(Path(os.environ.get('SYSTEMROOT') or r'C:\Windows') / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
+        pid_csv = ','.join(str(pid) for pid in pids)
+        try:
+            subprocess.run(
+                [ps_exe, '-NoProfile', '-NonInteractive', '-Command', f'Stop-Process -Id {pid_csv} -Force -ErrorAction SilentlyContinue'],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+                **_NO_WINDOW_KW,
+            )
+        except Exception:
+            pass
+    else:
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    deadline = time.monotonic() + max(0.5, float(timeout_s))
+    remaining = list(pids)
+    while remaining and time.monotonic() < deadline:
+        remaining = [pid for pid in remaining if _is_pid_alive(pid)]
+        if not remaining:
+            break
+        time.sleep(0.2)
+    remaining = [pid for pid in remaining if _is_pid_alive(pid)]
+    stopped = [pid for pid in pids if pid not in remaining]
+    return {'stopped_pids': stopped, 'remaining_pids': remaining, 'all_stopped': len(remaining) == 0}
+
+
+def _read_autostart_bridge_root(startup_dir: Path | None = None) -> Path | None:
+    """Read previous Bridge project root from Windows Startup HermesMobileBridge.lnk."""
+    if os.name != 'nt':
+        return None
+    if startup_dir is None:
+        appdata = os.environ.get('APPDATA')
+        if not appdata:
+            return None
+        startup_dir = Path(appdata) / 'Microsoft' / 'Windows' / 'Start Menu' / 'Programs' / 'Startup'
+    lnk = startup_dir / 'HermesMobileBridge.lnk'
+    try:
+        if _is_reparse_or_link(lnk) or not lnk.is_file():
+            return None
+    except OSError:
+        return None
+    ps_exe = str(Path(os.environ.get('SYSTEMROOT') or r'C:\Windows') / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
+    if not Path(ps_exe).is_file():
+        return None
+    escaped = str(lnk).replace("'", "''")
+    ps_script = (
+        "$sh = New-Object -ComObject WScript.Shell; "
+        f"$sc = $sh.CreateShortcut('{escaped}'); "
+        "ConvertTo-Json -InputObject ([PSCustomObject]@{ wd = [string]$sc.WorkingDirectory; args = [string]$sc.Arguments }) -Compress"
+    )
+    try:
+        proc = subprocess.run(
+            [ps_exe, '-NoProfile', '-NonInteractive', '-Command', ps_script],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+            **_NO_WINDOW_KW,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        info = json.loads(proc.stdout.strip())
+        if not isinstance(info, dict):
+            return None
+        args_root, _ = _extract_bridge_paths_from_cmdline(str(info.get('args') or ''))
+        for raw_cand in (args_root, str(info.get('wd') or '').strip()):
+            if not raw_cand:
+                continue
+            try:
+                cand = validate_safe_directory(raw_cand, must_exist=True).resolve()
+                if (cand / 'tools' / 'desktop_port_server.py').is_file():
+                    return cand
+            except (ValueError, OSError):
+                continue
+    except Exception:
+        return None
+    return None
+
+
+def _inspect_previous_root_metadata(cand_resolved: Path, *, source: str, running_pids: list[int]) -> dict | None:
+    """Safely inspect a candidate previous Bridge installation directory for migratable state."""
+    cfg_path = cand_resolved / 'desktop' / 'desktop-app.json'
+    priv_dir = cand_resolved / '.private'
+    db_path = priv_dir / 'bridge' / 'metadata.sqlite3'
+    tls_dir = priv_dir / 'tls'
+    has_config = cfg_path.is_file() and not _has_reparse_between(cand_resolved, cfg_path)
+    has_db = db_path.is_file() and not _has_reparse_between(cand_resolved, db_path)
+    has_tls = False
+    cfg: dict = {}
+    if has_config:
+        try:
+            st = cfg_path.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_size <= 65536:
+                loaded = json.loads(cfg_path.read_text(encoding='utf-8'), object_pairs_hook=_json_no_dup_pairs)
+                if isinstance(loaded, dict):
+                    cfg = loaded
+        except Exception:
+            cfg = {}
+    raw_cert = str(cfg.get('tls_cert') or '').strip()
+    raw_key = str(cfg.get('tls_key') or '').strip()
+    if raw_cert and raw_key and not _is_unc_or_device(raw_cert) and not _is_unc_or_device(raw_key):
+        cert_p, key_p = Path(raw_cert), Path(raw_key)
+        try:
+            if cert_p.is_file() and key_p.is_file() and not _is_reparse_or_link(cert_p) and not _is_reparse_or_link(key_p):
+                has_tls = True
+        except OSError:
+            pass
+    if not has_tls and tls_dir.is_dir() and not _has_reparse_between(cand_resolved, tls_dir):
+        try:
+            crts = [p for p in tls_dir.iterdir() if p.suffix.lower() == '.crt' and p.is_file() and not _is_reparse_or_link(p)]
+            keys = [p for p in tls_dir.iterdir() if p.suffix.lower() == '.key' and p.is_file() and not _is_reparse_or_link(p)]
+            has_tls = bool(crts and keys)
+        except OSError:
+            pass
+    if not (has_config or has_db or has_tls or running_pids):
+        return None
+    return {
+        'project_root': str(cand_resolved),
+        'version': read_bridge_version(cand_resolved),
+        'source': source,
+        'running_pids': list(running_pids),
+        'hostname': cfg.get('hostname') if isinstance(cfg.get('hostname'), str) else None,
+        'bind': cfg.get('bind') if isinstance(cfg.get('bind'), str) else None,
+        'port': cfg.get('port') if type(cfg.get('port')) is int else None,
+        'hermes_home': cfg.get('expected_profile_id') if isinstance(cfg.get('expected_profile_id'), str) else None,
+        'has_config': has_config,
+        'has_tls': has_tls,
+        'has_db': has_db,
+        'has_ota': (priv_dir / 'ota').is_dir() and not _has_reparse_between(cand_resolved, priv_dir / 'ota'),
+    }
+
+
+def detect_previous_bridge_installation(
+    current_root: Path,
+    *,
+    running_processes: list[dict] | None = None,
+    autostart_root: Path | None = None,
+) -> dict | None:
+    """Detect an existing Bridge installation in another folder (running process or Windows Autostart)."""
+    try:
+        current_resolved = Path(current_root).resolve()
+    except OSError:
+        return None
+    current_norm = os.path.normcase(str(current_resolved))
+    procs = running_processes if running_processes is not None else find_running_bridge_processes()
+    candidates: list[tuple[Path, str]] = []
+    seen: set[str] = {current_norm}
+
+    pids_by_norm: dict[str, list[int]] = {}
+    for proc in procs:
+        pr = proc.get('project_root')
+        pid = proc.get('pid')
+        if not pr or not isinstance(pid, int):
+            continue
+        try:
+            cand = validate_safe_directory(pr, must_exist=True).resolve()
+        except (ValueError, OSError):
+            continue
+        norm = os.path.normcase(str(cand))
+        pids_by_norm.setdefault(norm, []).append(pid)
+        if norm not in seen:
+            seen.add(norm)
+            candidates.append((cand, 'running'))
+
+    auto = autostart_root if autostart_root is not None else _read_autostart_bridge_root()
+    if auto is not None:
+        try:
+            auto_res = validate_safe_directory(auto, must_exist=True).resolve()
+            norm = os.path.normcase(str(auto_res))
+            if norm not in seen:
+                seen.add(norm)
+                candidates.append((auto_res, 'autostart'))
+        except (ValueError, OSError):
+            pass
+
+    for cand, src in candidates:
+        norm = os.path.normcase(str(cand))
+        meta = _inspect_previous_root_metadata(cand, source=src, running_pids=pids_by_norm.get(norm, []))
+        if meta is not None:
+            return meta
+    return None
+
+
+def _rewrite_migrated_desktop_config(prev_cfg: dict, prev_root: Path, target_root: Path) -> dict:
+    """Rewrite directory-bound paths in desktop-app.json while preserving all user settings."""
+    out = dict(prev_cfg)
+    py_exe = target_root / 'bridge' / '.venv' / 'Scripts' / 'python.exe'
+    if not py_exe.is_file() and (target_root / 'bridge' / '.venv' / 'bin' / 'python').is_file():
+        py_exe = target_root / 'bridge' / '.venv' / 'bin' / 'python'
+    out['project_root'] = str(target_root)
+    out['python_executable'] = str(py_exe)
+    out['server_script'] = str(target_root / 'tools' / 'desktop_port_server.py')
+    out['data_dir'] = str(target_root / '.private' / 'bridge')
+    if not out.get('backend_mode'):
+        out['backend_mode'] = 'stock'
+
+    prev_tls_norm = os.path.normcase(str((prev_root / '.private' / 'tls').resolve(strict=False)))
+    for key in ('tls_cert', 'tls_key'):
+        raw_val = out.get(key)
+        if isinstance(raw_val, str) and raw_val.strip() and not _is_unc_or_device(raw_val):
+            p = Path(raw_val)
+            p_parent_norm = os.path.normcase(str(p.parent.resolve(strict=False)))
+            if p_parent_norm == prev_tls_norm:
+                out[key] = str(target_root / '.private' / 'tls' / p.name)
+    raw_gates = out.get('channel_gates_file')
+    if isinstance(raw_gates, str) and raw_gates.strip() and not _is_unc_or_device(raw_gates):
+        gp = Path(raw_gates)
+        try:
+            rel = gp.resolve(strict=False).relative_to(prev_root.resolve(strict=False))
+            out['channel_gates_file'] = str(target_root / rel)
+        except ValueError:
+            pass
+    return out
+
+
+def migrate_previous_bridge_state(
+    prev_root: Path,
+    target_root: Path,
+    *,
+    apply: bool = False,
+    stop_first: bool = True,
+    lock_acl: bool = True,
+) -> dict:
+    """Safely copy TLS cert/key, paired-device SQLite DB, DPAPI keys, OTA & desktop-app.json to a newer Bridge folder."""
+    prev = validate_safe_directory(prev_root, must_exist=True).resolve()
+    target = validate_safe_directory(target_root, must_exist=True).resolve()
+    prev_norm = os.path.normcase(str(prev))
+    target_norm = os.path.normcase(str(target))
+    if prev_norm == target_norm:
+        raise ValueError('Katalog źródłowy i docelowy migracji są identyczne.')
+    if prev in target.parents or target in prev.parents:
+        raise ValueError('Katalog źródłowy i docelowy nie mogą być w sobie zagnieżdżone.')
+
+    prev_priv = prev / '.private'
+    target_priv = target / '.private'
+    if prev_priv.exists() and _subtree_has_reparse(prev_priv):
+        raise ValueError(f'Refused symlink/reparse point under source .private/: {prev_priv}')
+    if target_priv.exists() and _subtree_has_reparse(target_priv):
+        raise ValueError(f'Refused symlink/reparse point under target .private/: {target_priv}')
+
+    # Collect (src, rel_dst) pairs — copy only, never delete source (preserves instant rollback).
+    copy_plan: list[tuple[Path, Path]] = []
+    preserved_tls = False
+    preserved_db = False
+
+    prev_tls = prev_priv / 'tls'
+    if prev_tls.is_dir():
+        has_crt = False
+        has_key = False
+        for item in sorted(prev_tls.iterdir(), key=lambda p: p.name.lower()):
+            if item.name in FORBIDDEN_TARGET_NAMES or _is_reparse_or_link(item) or not item.is_file():
+                continue
+            if item.suffix.lower() in ('.crt', '.key', '.pem'):
+                copy_plan.append((item, Path('.private') / 'tls' / item.name))
+                if item.suffix.lower() == '.crt':
+                    has_crt = True
+                elif item.suffix.lower() == '.key':
+                    has_key = True
+        preserved_tls = has_crt and has_key
+
+    prev_bridge_data = prev_priv / 'bridge'
+    db_files = ('metadata.sqlite3', 'metadata.sqlite3-wal', 'metadata.sqlite3-shm', 'metadata.sqlite3-journal')
+    if prev_bridge_data.is_dir():
+        for name in db_files:
+            cand = prev_bridge_data / name
+            if cand.is_file() and not _is_reparse_or_link(cand):
+                copy_plan.append((cand, Path('.private') / 'bridge' / name))
+                if name == 'metadata.sqlite3':
+                    preserved_db = True
+        for item in sorted(prev_bridge_data.iterdir(), key=lambda p: p.name.lower()):
+            if item.name in FORBIDDEN_TARGET_NAMES or _is_reparse_or_link(item) or not item.is_file():
+                continue
+            if item.suffix.lower() == '.dpapi':
+                copy_plan.append((item, Path('.private') / 'bridge' / item.name))
+
+    for extra_name in ('ota-signer.sha256', 'wizard-ui.json'):
+        cand = prev_priv / extra_name
+        if cand.is_file() and not _is_reparse_or_link(cand):
+            copy_plan.append((cand, Path('.private') / extra_name))
+
+    prev_ota = prev_priv / 'ota'
+    if prev_ota.is_dir():
+        for item in sorted(prev_ota.iterdir(), key=lambda p: p.name.lower()):
+            if item.name in FORBIDDEN_TARGET_NAMES or _is_reparse_or_link(item) or not item.is_file():
+                continue
+            copy_plan.append((item, Path('.private') / 'ota' / item.name))
+
+    prev_cfg_path = prev / 'desktop' / 'desktop-app.json'
+    rewritten_cfg: dict | None = None
+    if prev_cfg_path.is_file() and not _has_reparse_between(prev, prev_cfg_path):
+        st = prev_cfg_path.lstat()
+        if stat.S_ISREG(st.st_mode) and st.st_size <= 65536:
+            loaded = json.loads(prev_cfg_path.read_text(encoding='utf-8'), object_pairs_hook=_json_no_dup_pairs)
+            if isinstance(loaded, dict):
+                rewritten_cfg = _rewrite_migrated_desktop_config(loaded, prev, target)
+
+    planned_rel = [str(rel) for _, rel in copy_plan]
+    if rewritten_cfg is not None:
+        planned_rel.append('desktop/desktop-app.json')
+
+    if not apply:
+        return {
+            'applied': False,
+            'dry_run': True,
+            'prev_root': str(prev),
+            'target_root': str(target),
+            'planned_files': planned_rel,
+            'config_rewritten': rewritten_cfg is not None,
+            'preserved_tls': preserved_tls,
+            'preserved_db': preserved_db,
+        }
+
+    stopped_pids: list[int] = []
+    if stop_first:
+        stop_res = stop_running_bridges()
+        stopped_pids = list(stop_res.get('stopped_pids') or [])
+
+    target_priv.mkdir(parents=True, exist_ok=True)
+    (target_priv / 'bridge').mkdir(parents=True, exist_ok=True)
+    (target_priv / 'tls').mkdir(parents=True, exist_ok=True)
+    if lock_acl:
+        acl_pre = lock_private_dir_acl(target)
+        if not acl_pre.get('restricted'):
+            raise RuntimeError(f'Nie udało się zabezpieczyć uprawnień .private/ przed migracją: {acl_pre}')
+
+    # Back up any existing target config/DB before overwriting
+    target_cfg_path = target / 'desktop' / 'desktop-app.json'
+    target_db_path = target_priv / 'bridge' / 'metadata.sqlite3'
+    if target_cfg_path.is_file() or target_db_path.is_file():
+        stamp = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d-%H%M%S-%f')
+        bkp_dir = target_priv / 'setup-backups' / f'pre-upgrade-{stamp}'
+        bkp_dir.mkdir(parents=True, exist_ok=True)
+        if target_cfg_path.is_file() and not _has_reparse_between(target, target_cfg_path):
+            shutil.copy2(target_cfg_path, bkp_dir / 'desktop-app.json')
+        for name in db_files:
+            td = target_priv / 'bridge' / name
+            if td.is_file() and not _is_reparse_or_link(td):
+                shutil.copy2(td, bkp_dir / name)
+
+    # Clear stale SQLite WAL/SHM/journal sidecars in target before copying fresh source DB
+    if preserved_db:
+        for sidecar in ('metadata.sqlite3-wal', 'metadata.sqlite3-shm', 'metadata.sqlite3-journal'):
+            sc = target_priv / 'bridge' / sidecar
+            if sc.is_file() and not _is_reparse_or_link(sc):
+                sc.unlink()
+
+    copied_rel: list[str] = []
+    for src, rel in copy_plan:
+        if src.name in ('metadata.sqlite3-wal', 'metadata.sqlite3-shm', 'metadata.sqlite3-journal') and not src.is_file():
+            continue
+        dst = target / rel
+        if _has_reparse_between(target, dst):
+            raise ValueError(f'Refused symlink/reparse destination: {dst}')
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        copied_rel.append(str(rel))
+
+    if rewritten_cfg is not None:
+        if _has_reparse_between(target, target_cfg_path):
+            raise ValueError(f'Refused symlink/reparse desktop config path: {target_cfg_path}')
+        target_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_cfg = target_cfg_path.parent / f'.desktop-app.{os.getpid()}.{secrets.token_hex(4)}.tmp'
+        tmp_cfg.write_text(json.dumps(rewritten_cfg, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        os.replace(tmp_cfg, target_cfg_path)
+        copied_rel.append('desktop/desktop-app.json')
+
+    if lock_acl:
+        acl_post = lock_private_dir_acl(target)
+        if not acl_post.get('restricted'):
+            raise RuntimeError(f'Nie udało się zweryfikować uprawnień .private/ po migracji: {acl_post}')
+
+    return {
+        'applied': True,
+        'dry_run': False,
+        'prev_root': str(prev),
+        'target_root': str(target),
+        'stopped_pids': stopped_pids,
+        'copied_files': copied_rel,
+        'config_rewritten': rewritten_cfg is not None,
+        'preserved_tls': preserved_tls,
+        'preserved_db': preserved_db,
+    }
+
+
+def run_upgrade(
+    *,
+    project_root: Path = PROJECT_ROOT,
+    from_root: Path | None = None,
+    apply: bool = False,
+    register_autostart: bool = True,
+    start_bridge: bool = True,
+    lock_acl: bool = True,
+) -> dict:
+    """Stop previous Bridge, migrate paired devices + TLS cert + settings, sync .venv, update Autostart & start new Bridge."""
+    target = validate_safe_directory(project_root, must_exist=True).resolve()
+    if from_root is not None:
+        prev_resolved = validate_safe_directory(from_root, must_exist=True).resolve()
+        prev_info = _inspect_previous_root_metadata(prev_resolved, source='argument', running_pids=[])
+        if prev_info is None:
+            raise FileNotFoundError(f'Brak konfiguracji/danych Bridge do migracji w: {prev_resolved}')
+    else:
+        prev_info = detect_previous_bridge_installation(target)
+
+    bridge_venv = _resolve_bridge_python(target)
+    missing_imports = _venv_import_failures(bridge_venv, project_root=target) if bridge_venv is not None else ['venv']
+    venv_needs_sync = bool(bridge_venv is None or missing_imports or _is_bridge_venv_outdated(target, bridge_venv))
+
+    migration_preview: dict | None = None
+    if prev_info is not None:
+        migration_preview = migrate_previous_bridge_state(
+            Path(prev_info['project_root']), target, apply=False, stop_first=False, lock_acl=lock_acl,
+        )
+
+    if not apply:
+        return {
+            'applied': False,
+            'dry_run': True,
+            'target_root': str(target),
+            'target_version': read_bridge_version(target),
+            'previous_installation': prev_info,
+            'migration_plan': migration_preview,
+            'venv_needs_sync': venv_needs_sync,
+            'register_autostart': register_autostart,
+            'start_bridge': start_bridge,
+        }
+
+    stop_res = stop_running_bridges()
+    migration_res: dict | None = None
+    if prev_info is not None:
+        migration_res = migrate_previous_bridge_state(
+            Path(prev_info['project_root']), target, apply=True, stop_first=False, lock_acl=lock_acl,
+        )
+
+    venv_synced = False
+    if venv_needs_sync:
+        install_bridge_venv(target)
+        venv_synced = True
+
+    autostart_updated = False
+    bridge_started = False
+    errors: list[str] = []
+    launcher = target / 'tools' / 'Start-HermesBridge.ps1'
+    if os.name == 'nt' and launcher.is_file() and not _has_reparse_between(target, launcher):
+        ps_exe = str(Path(os.environ.get('SYSTEMROOT') or r'C:\Windows') / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
+        if register_autostart:
+            p_auto = subprocess.run(
+                [ps_exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(launcher), '-RegisterAutostart'],
+                cwd=str(target), capture_output=True, text=True, timeout=15, check=False, **_NO_WINDOW_KW,
+            )
+            if p_auto.returncode == 0:
+                autostart_updated = True
+            else:
+                errors.append(f'autostart_failed:rc={p_auto.returncode}')
+        if start_bridge:
+            p_start = subprocess.run(
+                [ps_exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(launcher), '-Background', '-ReplaceRunning'],
+                cwd=str(target), capture_output=True, text=True, timeout=25, check=False, **_NO_WINDOW_KW,
+            )
+            if p_start.returncode == 0:
+                bridge_started = True
+            else:
+                detail = (p_start.stderr or p_start.stdout or '').strip()
+                errors.append(f'start_failed:rc={p_start.returncode}' + (f' ({detail})' if detail else ''))
+
+    return {
+        'applied': True,
+        'dry_run': False,
+        'target_root': str(target),
+        'target_version': read_bridge_version(target),
+        'previous_installation': prev_info,
+        'stopped_pids': stop_res.get('stopped_pids', []),
+        'migration': migration_res,
+        'venv_synced': venv_synced,
+        'autostart_updated': autostart_updated,
+        'bridge_started': bridge_started,
+        'errors': errors,
+    }
+
+
 def run_doctor(
     *,
     project_root: Path = PROJECT_ROOT,
@@ -1440,16 +2128,30 @@ def run_doctor(
         py_ver = wizard_py_ver
 
     missing_venv_imports = _venv_import_failures(bridge_venv, project_root=project_root) if bridge_venv is not None else []
-    bridge_venv_ready = bool(bridge_venv is not None and py_ok and not missing_venv_imports)
+    bridge_venv_outdated = _is_bridge_venv_outdated(project_root, bridge_venv)
+    bridge_venv_ready = bool(bridge_venv is not None and py_ok and not missing_venv_imports and not bridge_venv_outdated)
+    bridge_version = read_bridge_version(project_root)
+    running_bridges = find_running_bridge_processes()
+    previous_installation = detect_previous_bridge_installation(project_root, running_processes=running_bridges)
+
+    raw_tls_cert = (cfg_info.get('config') or {}).get('tls_cert')
+    tls_parsed = _parse_pem_x509_der(Path(str(raw_tls_cert))) if raw_tls_cert else None
+    tls_expires_at = tls_parsed.get('not_after') if isinstance(tls_parsed, dict) else None
+    tls_days_remaining = tls_parsed.get('days_left') if isinstance(tls_parsed, dict) else None
+    tls_warning = isinstance(tls_days_remaining, int) and tls_days_remaining < 30
 
     checks: dict = {
         'python_version': py_ver,
         'wizard_python_version': wizard_py_ver,
         'python_ok': py_ok,
         'project_root': str(project_root),
+        'bridge_version': bridge_version,
         'backend_mode': backend_mode,
         'bridge_venv_ready': bridge_venv_ready,
+        'bridge_venv_outdated': bridge_venv_outdated,
         'bridge_venv_missing_imports': missing_venv_imports,
+        'running_bridge_pids': [p['pid'] for p in running_bridges],
+        'previous_installation': previous_installation,
         'desktop_plugin_source_present': plugin_src is not None,
         'desktop_plugin_source_path': str(plugin_src) if plugin_src is not None else None,
         'desktop_plugin_source_sha256': sha256_file(plugin_src) if plugin_src is not None else None,
@@ -1465,6 +2167,9 @@ def run_doctor(
         'desktop_app_config_valid': cfg_info['valid'],
         'desktop_app_config_error': cfg_info['error'],
         'tls_spki_pin': cfg_info['tls_spki_pin'],
+        'tls_cert_expires_at': tls_expires_at,
+        'tls_cert_days_remaining': tls_days_remaining,
+        'tls_cert_warning': tls_warning,
         'private_dir_acl': acl_info,
     }
     if bridge_url:
@@ -1493,11 +2198,23 @@ def run_doctor(
     elif checks['bridge_state'] == 'not_checked' and checks['desktop_app_config_valid']:
         cfg = cfg_info['config']
         next_actions.append(_tr('setup.act_check_conn', host=cfg['hostname'], port=cfg['port']))
+    if tls_warning and checks['desktop_app_config_valid']:
+        cfg = cfg_info.get('config') or {}
+        host_hint = cfg.get('hostname') or '<host>.ts.net'
+        next_actions.append(
+            f'TLS certificate expires in {tls_days_remaining} day(s) ({tls_expires_at}); '
+            f'renew with: tailscale cert {host_hint}, restart Bridge, and re-pair mobile devices (TLS pin changes)'
+        )
     checks['configuration_ready'] = bool(
         checks['python_ok'] and checks['bridge_venv_ready']
         and checks['desktop_app_config_valid'] and acl_info.get('restricted', False)
     )
     checks['ready'] = checks['configuration_ready'] and checks['bridge_state'] == 'connected'
+    if previous_installation is not None and (
+        not checks['desktop_app_config_valid']
+        or (not checks['ready'] and previous_installation.get('running_pids'))
+    ):
+        next_actions.insert(0, _tr('setup.act_upgrade', prev_dir=previous_installation['project_root']))
     if checks['ready']:
         checks['readiness_state'] = 'ready_for_pairing'
         checks['readiness_summary'] = _tr('setup.readiness_ready')
@@ -1792,6 +2509,7 @@ def _configure_desktop(
             text=True,
             timeout=30,
             check=False,
+            **_NO_WINDOW_KW,
         )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout).strip()
@@ -1902,6 +2620,7 @@ def run_pair(*, project_root: Path = PROJECT_ROOT) -> dict:
         text=True,
         timeout=15,
         check=False,
+        **_NO_WINDOW_KW,
     )
     if proc.returncode != 0:
         raise RuntimeError(f'Nie udało się wygenerować zaproszenia: {(proc.stderr or proc.stdout).strip()}')
@@ -1961,6 +2680,7 @@ def run_apk_qr(*, project_root: Path = PROJECT_ROOT) -> dict:
         text=True,
         timeout=15,
         check=False,
+        **_NO_WINDOW_KW,
     )
     if proc.returncode != 0:
         raise RuntimeError(f'Nie udało się wygenerować linku APK: {(proc.stderr or proc.stdout).strip()}')
@@ -2296,7 +3016,7 @@ def _tailscale_status() -> dict:
     if not ts_bin:
         return {'cli_found': False}
     try:
-        proc = subprocess.run([ts_bin, 'status', '--json'], capture_output=True, timeout=5, check=False)
+        proc = subprocess.run([ts_bin, 'status', '--json'], capture_output=True, timeout=5, check=False, **_NO_WINDOW_KW)
         if not proc.stdout:
             return {'cli_found': True, 'running': False, 'backend_state': 'Unknown'}
         data = json.loads(proc.stdout.decode('utf-8', errors='replace'))
@@ -2466,6 +3186,7 @@ def install_bridge_venv(project_root: Path, venv_py: Path | None = None) -> Path
             env=clean_env,
             check=True,
             timeout=900,
+            **_NO_WINDOW_KW,
         )
         py = _resolve_bridge_python(root)
         if py is None:
@@ -2473,6 +3194,7 @@ def install_bridge_venv(project_root: Path, venv_py: Path | None = None) -> Path
         ok_py, ver_py = _probe_python_313(py)
         if not ok_py:
             raise RuntimeError(f'bridge/.venv używa Pythona {ver_py or "nieznanego"} zamiast wymaganego 3.13')
+        _write_bridge_venv_lock_stamp(root)
         return py
     py = venv_py or _resolve_bridge_python(root)
     if py is None:
@@ -2485,6 +3207,7 @@ def install_bridge_venv(project_root: Path, venv_py: Path | None = None) -> Path
             env=clean_env,
             check=True,
             timeout=300,
+            **_NO_WINDOW_KW,
         )
         py = _resolve_bridge_python(root)
         if py is None:
@@ -2508,6 +3231,7 @@ def install_bridge_venv(project_root: Path, venv_py: Path | None = None) -> Path
         if _is_reparse_or_link(pth_file):
             raise ValueError(f'Refused symlink/reparse pth file: {pth_file}')
         pth_file.write_text(str((bridge_dir / 'src').resolve()) + '\n', encoding='utf-8')
+        _write_bridge_venv_lock_stamp(root)
         return py
     lock_file = bridge_dir / 'requirements-runtime.lock'
     if not lock_file.is_file() or _is_reparse_or_link(lock_file):
@@ -2522,6 +3246,7 @@ def install_bridge_venv(project_root: Path, venv_py: Path | None = None) -> Path
         env=clean_env,
         check=True,
         timeout=900,
+        **_NO_WINDOW_KW,
     )
     sp = _find_venv_site_packages(py)
     if sp is None:
@@ -2530,6 +3255,7 @@ def install_bridge_venv(project_root: Path, venv_py: Path | None = None) -> Path
     if _is_reparse_or_link(pth_file):
         raise ValueError(f'Refused symlink/reparse pth file: {pth_file}')
     pth_file.write_text(str((bridge_dir / 'src').resolve()) + '\n', encoding='utf-8')
+    _write_bridge_venv_lock_stamp(root)
     return py
 
 
@@ -2951,7 +3677,7 @@ def run_repair_fix(
                     cert_target.parent.mkdir(parents=True, exist_ok=True)
                     proc = subprocess.run(
                         [ts_bin, 'cert', '--cert-file', str(cert_target), '--key-file', str(key_target), str(cfg['hostname']).strip().lower()],
-                        capture_output=True, text=True, timeout=60, check=False)
+                        capture_output=True, text=True, timeout=60, check=False, **_NO_WINDOW_KW)
                     if proc.returncode == 0:
                         post_acl = lock_private_dir_acl(root)
                         if post_acl.get('restricted'):
@@ -3051,6 +3777,13 @@ def main(argv: list[str] | None = None) -> int:
     p_rep.add_argument('--hermes-dir', type=Path, default=None)
     p_rep.add_argument('--json', action='store_true')
 
+    p_upg = sub.add_parser('upgrade', help='Upgrade Bridge from a previous folder (stop old, preserve TLS & paired devices)')
+    p_upg.add_argument('--from', dest='from_root', type=Path, default=None, help='Explicit previous Bridge folder (auto-detected if omitted)')
+    p_upg.add_argument('--apply', action='store_true', help='Apply upgrade (dry-run when omitted)')
+    p_upg.add_argument('--no-autostart', action='store_true', help='Do not update Windows Startup shortcut')
+    p_upg.add_argument('--no-start', action='store_true', help='Do not start upgraded Bridge in background')
+    p_upg.add_argument('--json', action='store_true')
+
     args = parser.parse_args(argv)
     if args.lang:
         set_language(args.lang)
@@ -3106,6 +3839,24 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(format_repair_report(audit))
         return _repair_exit_code(audit)
+    elif args.command == 'upgrade':
+        result = run_upgrade(
+            from_root=args.from_root,
+            apply=args.apply,
+            register_autostart=not args.no_autostart,
+            start_bridge=not args.no_start,
+        )
+        if getattr(args, 'json', False):
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            for k, v in result.items():
+                if isinstance(v, list):
+                    print(f'{k}:')
+                    for item in v:
+                        print(f'  - {item}')
+                else:
+                    print(f'{k}: {v}')
+        return 1 if result.get('errors') else 0
     elif args.command in ('rollback', 'uninstall'):
         result = run_rollback(backup_dir=args.backup, apply=args.apply)
     else:

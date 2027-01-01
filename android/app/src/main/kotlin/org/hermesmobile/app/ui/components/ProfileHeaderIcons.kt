@@ -26,12 +26,20 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Synchronously readable LRU Bitmap cache preventing placeholder->image scroll jumps. */
+/** Synchronously readable byte-budgeted LRU Bitmap cache preventing placeholder->image scroll jumps and OOM. */
 internal object ReplyBitmapCache {
-    private val cache = object : LruCache<String, Bitmap>(24) {}
+    internal val maxBudgetBytes: Int = (Runtime.getRuntime().maxMemory() / 10L)
+        .coerceIn(8L * 1024L * 1024L, 32L * 1024L * 1024L)
+        .toInt()
+    private val cache = object : LruCache<String, Bitmap>(maxBudgetBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            runCatching { value.allocationByteCount }.getOrDefault(value.byteCount).coerceAtLeast(1)
+    }
     private val generation = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun currentGeneration(): Long = generation.get()
+
+    fun sizeBytes(): Int = synchronized(cache) { cache.size() }
 
     fun get(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
 

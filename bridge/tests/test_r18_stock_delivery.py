@@ -238,9 +238,11 @@ def test_concurrent_project_reads_share_one_fetch(owner):
         return {"projects": [{"id": "p", "name": "Project", "sessions": ["s"]}]}
 
     async def run():
+        from hermes_mobile_bridge.stock_backend import _opaque_project_id
+
         bridge._native_http = AsyncMock(side_effect=tree)
         results = await asyncio.gather(*(bridge._read_session_projects(entry) for _ in range(4)))
-        assert all(result == {"s": ("p", "Project")} for result in results)
+        assert all(result == {"s": (_opaque_project_id("p"), "Project")} for result in results)
         bridge._native_http.assert_awaited_once()
 
     asyncio.run(run())
@@ -431,8 +433,10 @@ def test_cancelled_project_waiter_does_not_cancel_shared_fetch(owner):
         one.cancel()
         with pytest.raises(asyncio.CancelledError):
             await one
+        from hermes_mobile_bridge.stock_backend import _opaque_project_id
+
         finish.set()
-        assert await two == {"s": ("p", "Project")}
+        assert await two == {"s": (_opaque_project_id("p"), "Project")}
         bridge._native_http.assert_awaited_once()
         assert not bridge._project_reads
 

@@ -185,6 +185,21 @@ class MobileApp : Application() {
                 .collect { MobilePush.initialize(this@MobileApp) }
         }
     }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW || level >= TRIM_MEMORY_BACKGROUND) {
+            org.hermesmobile.app.ui.components.ReplyBitmapCache.clear()
+            org.hermesmobile.app.ui.MarkdownDocumentCache.clear()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        org.hermesmobile.app.ui.components.ReplyBitmapCache.clear()
+        org.hermesmobile.app.ui.MarkdownDocumentCache.clear()
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -217,6 +232,9 @@ class MainActivity : ComponentActivity() {
     private data class ActiveImagePreview(
         val bitmap: Bitmap,
         val sourceKey: ProfileConversationKey,
+        val rawBytes: ByteArray? = null,
+        val rawMime: String? = null,
+        val filename: String = org.hermesmobile.app.ui.components.MediaShareActions.IMAGE_EXPORT_NAME,
     )
 
     private var activityVisible = false
@@ -236,6 +254,7 @@ class MainActivity : ComponentActivity() {
     private var exportUnlockedChatKey by mutableStateOf<ProfileConversationKey?>(null)
     private var pendingUnlockExportDialog by mutableStateOf(false)
     private var unlockPromptInFlight = false
+    private var unlockCancellation: android.os.CancellationSignal? = null
     private data class PendingPushNav(
         val requestRef: String?,
         val profileRef: String?,
@@ -270,24 +289,29 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var voiceController: ProfileVoiceSessionController
 
-    private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    private val imagePicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         app.externalPickerInFlight = false
         app.externalPickerStartedAtMs = 0L
         val opening = pendingPickerOpening
         pendingPickerOpening = null
-        if (uri != null) attachFromUri(uri, defaultMime = "image/jpeg", defaultName = "obraz.jpg", expectedOpening = opening)
+        if (uris.isNotEmpty()) {
+            attachFromUris(uris, defaultMime = "image/jpeg", defaultName = "obraz.jpg", expectedOpening = opening)
+        }
     }
 
-    private val documentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val documentPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         app.externalPickerInFlight = false
         app.externalPickerStartedAtMs = 0L
         val opening = pendingPickerOpening
         pendingPickerOpening = null
-        if (uri != null) attachFromUri(uri, defaultMime = null, defaultName = "dokument", expectedOpening = opening)
+        if (uris.isNotEmpty()) {
+            attachFromUris(uris, defaultMime = null, defaultName = "dokument", expectedOpening = opening)
+        }
     }
 
-    private fun locStr(@androidx.annotation.StringRes id: Int): String =
-        localizedContext(this, appLanguage).getString(id)
+    private fun locStr(@androidx.annotation.StringRes id: Int, vararg args: Any): String =
+        if (args.isEmpty()) localizedContext(this, appLanguage).getString(id)
+        else localizedContext(this, appLanguage).getString(id, *args)
 
     private val cameraLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
         app.externalPickerInFlight = false
@@ -407,6 +431,68 @@ class MainActivity : ComponentActivity() {
             }
         }
         return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { fallback } ?: fallback
+    }
+
+    private fun attachFromUris(uris: List<Uri>, defaultMime: String?, defaultName: String, expectedOpening: Long? = null) {
+        if (uris.size == 1) {
+            attachFromUri(uris.first(), defaultMime, defaultName, expectedOpening)
+            return
+        }
+        val targetOpening = expectedOpening ?: app.repository.profileReads.state.chat?.opening
+        val existingCount = app.repository.profileReads.state.chat?.effectiveAttachments?.size ?: 0
+        val remainingSlots = (org.hermesmobile.app.data.MAX_PENDING_ATTACHMENTS - existingCount).coerceAtLeast(0)
+        if (remainingSlots == 0) {
+            app.repository.profileReads.reportChatError(
+                locStr(R.string.attachments_limit_reached, org.hermesmobile.app.data.MAX_PENDING_ATTACHMENTS),
+            )
+            return
+        }
+        val skippedExcess = (uris.size - remainingSlots).coerceAtLeast(0)
+        val limited = uris.take(remainingSlots)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val loaded = mutableListOf<Triple<ByteArray, String?, String?>>()
+            var tooBig = false
+            var readErr = false
+            for (uri in limited) {
+                try {
+                    val mime = contentResolver.getType(uri) ?: defaultMime
+                    val bytes = readBoundedUri(uri)
+                    val name = resolveDisplayName(uri, defaultName)
+                    if (bytes == null) {
+                        tooBig = true
+                    } else {
+                        loaded += Triple(bytes, mime, name)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    readErr = true
+                }
+            }
+            withContext(Dispatchers.Main) {
+                if (targetOpening != null && app.repository.profileReads.state.chat?.opening != targetOpening) return@withContext
+                if (loaded.isNotEmpty()) {
+                    app.repository.profileReads.attachFilesSequential(loaded)
+                }
+                if (skippedExcess > 0) {
+                    app.repository.profileReads.reportChatError(locStr(R.string.attachment_limit_truncated, skippedExcess))
+                } else if (tooBig) {
+                    app.repository.reportError(locStr(R.string.err_file_too_big))
+                } else if (readErr && loaded.isEmpty()) {
+                    app.repository.reportError(locStr(R.string.err_file_read))
+                }
+            }
+        }
+    }
+
+    private fun openOverlayPermissionSettings() {
+        runCatching {
+            val intent = Intent(
+                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+        }
     }
 
     private fun attachFromUri(uri: Uri, defaultMime: String?, defaultName: String, expectedOpening: Long? = null) {
@@ -608,6 +694,8 @@ class MainActivity : ComponentActivity() {
         val r = app.repository
         if (!r.paired || r.sessionUnlocked || unlockPromptInFlight) return
         unlockPromptInFlight = true
+        val signal = android.os.CancellationSignal()
+        unlockCancellation = signal
         val noLockMsg = locStr(R.string.bank_lock_no_screen_lock)
         val unavailableMsg = locStr(R.string.bank_lock_auth_unavailable)
         DeviceAuthGuard.authenticateAppUnlock(
@@ -617,11 +705,14 @@ class MainActivity : ComponentActivity() {
             cancelledMessage = locStr(R.string.bank_lock_cancelled),
             noLockMessage = noLockMsg,
             unavailableMessage = unavailableMsg,
+            cancellationSignal = signal,
             onSuccess = {
+                if (unlockCancellation === signal) unlockCancellation = null
                 unlockPromptInFlight = false
                 r.unlockSession()
             },
             onCancelled = { msg ->
+                if (unlockCancellation === signal) unlockCancellation = null
                 unlockPromptInFlight = false
                 r.reportUnlockError(msg)
                 val km = getSystemService(KeyguardManager::class.java)
@@ -672,9 +763,33 @@ class MainActivity : ComponentActivity() {
         app.repository.reloadIfLockedStorePending()
         voiceController.setActivityVisible(true)
         getSystemService(ConnectivityManager::class.java)?.let { manager ->
+            val lastTransportMask = java.util.concurrent.atomic.AtomicInteger(-1)
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     runOnUiThread { if (activityVisible) app.repository.trustedNetworkAvailable() }
+                }
+
+                override fun onLost(network: Network) {
+                    org.hermesmobile.app.data.Gateway.evictIdleConnections()
+                    runOnUiThread {
+                        if (activityVisible) app.repository.profileReads.bounceLiveSocket()
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
+                    val mask = (if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) 1 else 0) or
+                        (if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) 2 else 0) or
+                        (if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) 4 else 0)
+                    val prev = lastTransportMask.getAndSet(mask)
+                    if (prev != -1 && prev != mask) {
+                        org.hermesmobile.app.data.Gateway.evictIdleConnections()
+                        runOnUiThread {
+                            if (activityVisible) {
+                                app.repository.profileReads.bounceLiveSocket()
+                                app.repository.trustedNetworkAvailable()
+                            }
+                        }
+                    }
                 }
             }
             if (runCatching { manager.registerDefaultNetworkCallback(callback) }.isSuccess) {
@@ -686,6 +801,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        app.repository.reloadIfLockedStorePending()
         MobilePush.initialize(app)
         // R14-53: Consume pending install flag on first resume and match release versionCode.
         val expectedVersion = pendingInstallVersionCode
@@ -698,8 +814,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            app.repository.reloadIfLockedStorePending()
+        }
+    }
+
     override fun onStop() {
         activityVisible = false
+        unlockCancellation?.let { runCatching { it.cancel() } }
+        unlockCancellation = null
+        unlockPromptInFlight = false
         networkCallback?.let { cb ->
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
@@ -713,7 +839,7 @@ class MainActivity : ComponentActivity() {
         val liveVoiceBgActive = !screenOffOrLocked && voiceController.shouldKeepAliveInBackground()
         val pickerActive = app.externalPickerInFlight && !screenOffOrLocked && app.externalPickerStartedAtMs > 0L &&
             (SystemClock.elapsedRealtime() - app.externalPickerStartedAtMs) <= 90_000L
-        if (screenOffOrLocked || (app.repository.paired && !pickerActive && !liveVoiceBgActive)) {
+        if (shouldLockOnStop(isChangingConfigurations, screenOffOrLocked, app.repository.paired, pickerActive, liveVoiceBgActive)) {
             app.repository.setBackgroundState(visible = false, keepVoiceAlive = false)
             settingsOpen = false
             exportUnlockedChatKey = null
@@ -721,7 +847,7 @@ class MainActivity : ComponentActivity() {
             syncExportGate(sessionUnlocked = false, unlockedKey = null)
             voiceController.stopSessionForLock()
             app.repository.lockSession()
-        } else {
+        } else if (!isChangingConfigurations) {
             app.repository.setBackgroundState(visible = false, keepVoiceAlive = liveVoiceBgActive)
             voiceController.onActivityStop()
         }
@@ -896,7 +1022,17 @@ class MainActivity : ComponentActivity() {
     private fun HermesMobileApp() {
         val r = app.repository
         val light = themeMode == AppThemeMode.LIGHT
-        SideEffect {
+        var overlayEnabled by remember { mutableStateOf(voiceController.hasOverlayPermission()) }
+        androidx.compose.runtime.DisposableEffect(lifecycle) {
+            val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    overlayEnabled = voiceController.hasOverlayPermission()
+                }
+            }
+            lifecycle.addObserver(obs)
+            onDispose { lifecycle.removeObserver(obs) }
+        }
+        LaunchedEffect(light) {
             val barStyle = if (light) {
                 SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
             } else {
@@ -1081,6 +1217,9 @@ class MainActivity : ComponentActivity() {
                     screenPrivacyEnabled = screenPrivacyEnabled,
                     allowExport = imageAllowExport,
                     sourceKey = previewImage?.sourceKey,
+                    rawBytes = previewImage?.rawBytes,
+                    rawMime = previewImage?.rawMime,
+                    filename = previewImage?.filename ?: org.hermesmobile.app.ui.components.MediaShareActions.IMAGE_EXPORT_NAME,
                 )
                 VideoPreviewDialog(
                     video = previewVideo,
@@ -1357,7 +1496,9 @@ class MainActivity : ComponentActivity() {
                                 onDeleteQueued = r.profileReads::deleteLocalQueued,
                                 onCheckQueuedReceipt = r.profileReads::checkQueuedReceipt,
                                 onForceSendQueued = r.profileReads::forceSendQueued,
-                                onCreateSession = r.profileReads::createSession,
+                                onCreateSession = { ref, title -> r.profileReads.createSession(ref, title) },
+                                onCreateSessionInProject = { ref, title, projId -> r.profileReads.createSession(ref, title, projId) },
+                                onLoadProjects = r.profileReads::loadProjects,
                                 onRetryCreate = r.profileReads::retryPendingCreate,
                                 onDecideApproval = r.profileReads::decideApproval,
                                 onRespondClarify = r.profileReads::respondClarify,
@@ -1378,16 +1519,41 @@ class MainActivity : ComponentActivity() {
                                     documentPicker.launch(AttachmentPolicy.SUPPORTED_DOCUMENT_MIMES)
                                 },
                                 onClearAttachment = r.profileReads::clearAttachment,
+                                onRemoveAttachment = r.profileReads::removeAttachment,
                                 onRetryShare = r.profileReads::retrySharedAttachment,
                                 onPreviewAttachment = { bytes ->
                                     val srcKey = r.profileReads.state.chat?.key
                                     if (srcKey != null) {
-                                        val bmp = SafeBitmapDecoder.decodeBounded(bytes, maxDim = 2048)
-                                        if (bmp != null) { previewImage = ActiveImagePreview(bmp, srcKey); previewError = null }
-                                        else { previewImage = null; previewError = locStr(R.string.err_image_preview) }
+                                        val matchedDraft = r.profileReads.state.chat?.effectiveAttachments
+                                            ?.firstOrNull { it.previewBytes.contentEquals(bytes) }
+                                        lifecycleScope.launch {
+                                            val bmp = withContext(Dispatchers.IO) {
+                                                SafeBitmapDecoder.decodeBounded(bytes, maxDim = 2048)
+                                            }
+                                            if (r.profileReads.state.chat?.key != srcKey || !r.sessionUnlocked) return@launch
+                                            if (bmp != null) {
+                                                val detectedMime = matchedDraft?.mime?.takeIf { it.startsWith("image/") }
+                                                    ?: detectImageMime(bytes)
+                                                val detectedName = matchedDraft?.filename?.takeIf { it.isNotBlank() }
+                                                    ?: defaultImageFilename(detectedMime)
+                                                previewImage = ActiveImagePreview(
+                                                    bmp,
+                                                    srcKey,
+                                                    rawBytes = bytes,
+                                                    rawMime = detectedMime,
+                                                    filename = detectedName,
+                                                )
+                                                previewError = null
+                                            } else {
+                                                previewImage = null
+                                                previewError = locStr(R.string.err_image_preview)
+                                            }
+                                        }
                                     }
                                 },
                                 onLoadReplyImage = r.profileReads::loadReplyMedia,
+                                onLoadReplyMediaDetailed = r.profileReads::loadReplyMediaDetailed,
+                                onFormatReplyMediaError = r.profileReads::formatReplyMediaError,
                                 onPeekCachedReplyMedia = r.profileReads::peekCachedReplyMedia,
                                 onPreviewBitmap = { bmp ->
                                     val srcKey = r.profileReads.state.chat?.key
@@ -1396,11 +1562,23 @@ class MainActivity : ComponentActivity() {
                                         previewError = null
                                     }
                                 },
+                                onPreviewImageBytes = { bmp, bytes, mime, filename ->
+                                    val srcKey = r.profileReads.state.chat?.key
+                                    if (srcKey != null) {
+                                        previewImage = ActiveImagePreview(bmp, srcKey, rawBytes = bytes, rawMime = mime, filename = filename)
+                                        previewError = null
+                                    }
+                                },
+                                onRefreshSessionFiles = { r.profileReads.loadSessionFiles() },
+                                onToggleLocalVad = voiceController::toggleLocalVad,
+                                overlayEnabled = overlayEnabled,
+                                onRequestOverlayPermission = ::openOverlayPermissionSettings,
+                                onLoadOperationGroup = r.profileReads::loadOperationGroup,
                                 isRecordingVoice = voiceController.isRecording,
                                 isManualRecordingPaused = voiceController.isManualRecordingPaused,
                                 manualRecordingPauseReason = voiceController.manualPauseReason,
-                                recordingElapsedMs = voiceController.elapsedMs,
-                                recordingLevel = voiceController.liveLevel,
+                                recordingElapsedMsProvider = { voiceController.elapsedMs },
+                                recordingLevelProvider = { voiceController.liveLevel },
                                 onStartRecordVoice = voiceController::startVoiceNote,
                                 onResumeRecordVoice = voiceController::resumeManualRecording,
                                 onCancelRecordVoice = voiceController::cancelCapture,
@@ -1539,4 +1717,30 @@ class MainActivity : ComponentActivity() {
         }
         }
     }
+}
+
+/**
+ * Configuration changes (e.g. tablet rotation or attaching a physical keyboard) must NOT lock
+ * the session or kill Live Voice unless the screen is actually off/locked (M8).
+ */
+internal fun shouldLockOnStop(
+    isChangingConfigurations: Boolean,
+    screenOffOrLocked: Boolean,
+    paired: Boolean,
+    pickerActive: Boolean,
+    liveVoiceBgActive: Boolean,
+): Boolean = screenOffOrLocked || (!isChangingConfigurations && paired && !pickerActive && !liveVoiceBgActive)
+
+internal fun detectImageMime(bytes: ByteArray): String = when {
+    bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
+    bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() && bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte() -> "image/webp"
+    else -> "image/png"
+}
+
+internal fun defaultImageFilename(mime: String): String = when (mime.lowercase()) {
+    "image/jpeg", "image/jpg" -> "hermes_image.jpg"
+    "image/webp" -> "hermes_image.webp"
+    else -> org.hermesmobile.app.ui.components.MediaShareActions.IMAGE_EXPORT_NAME
 }

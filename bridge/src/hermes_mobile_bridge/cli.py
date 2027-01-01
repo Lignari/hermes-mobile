@@ -53,7 +53,8 @@ def validate_server(host, config):
 def stock_application(store, files_root, expected_profile_id, *,
                       allow_mutations=True, allow_images=True,
                       notification_hub=None, voice_inbox=None,
-                      control_transport=None, pc_id=None):
+                      control_transport=None, pc_id=None,
+                      tls_cert_path=None, started_at_mono=None):
     """Zero-patch Stock Hermes backend application factory (backend_mode='stock')."""
     from .api import create_app
     from .stock_backend import StockHermesBackend
@@ -73,6 +74,8 @@ def stock_application(store, files_root, expected_profile_id, *,
     options = {
         'notification_hub': notification_hub,
         'ota_dir': resolve_ota_directory(Path(__file__).resolve().parents[3]),
+        'tls_cert_path': tls_cert_path,
+        'started_at_mono': started_at_mono,
     }
     if voice_inbox is not None:
         options['voice_inbox'] = voice_inbox

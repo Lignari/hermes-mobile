@@ -77,13 +77,15 @@ def test_project_tree_used_for_list_and_background_push(stock, tmp_path):
         return {'sessions': [{'id': 'sess-1', 'title': 'Report'}]}
 
     backend._native_http = read
+    from hermes_mobile_bridge.stock_backend import _opaque_project_id
+
     listing = asyncio.run(backend._read_inventory(entry, limit=10))
     assert listing['sessions'][0]['project_name'] == 'Mobile'
-    assert backend.get_push_metadata(entry.ref, 'sess-1').get('project_id') == 'p1'
+    assert backend.get_push_metadata(entry.ref, 'sess-1').get('project_id') == _opaque_project_id('p1')
     projects[0].update(id='p2', name='Moved')
     asyncio.run(backend.sync_active_sessions_for_notifications())
     meta = backend.get_push_metadata(entry.ref, 'sess-1')
-    assert (meta['project_id'], meta['project_name']) == ('p2', 'Moved')
+    assert (meta['project_id'], meta['project_name']) == (_opaque_project_id('p2'), 'Moved')
     store = Store(tmp_path / 'meta.sqlite3', 'default')
     try:
         device = store.request_pairing(store.invite(), 'Phone')

@@ -1,7 +1,9 @@
 package org.hermesmobile.app.voice
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -9,7 +11,9 @@ import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -69,6 +73,8 @@ internal class ProfileVoiceSessionController(
         private set
     var pauseReason by mutableStateOf<String?>(null)
         private set
+    var isMicMuted by mutableStateOf(false)
+        private set
     var awaitingManualLiveConfirm by mutableStateOf(false)
         private set
 
@@ -91,11 +97,18 @@ internal class ProfileVoiceSessionController(
         val cleanedUp = AtomicBoolean(false)
     }
 
-    private fun cleanupCapture(session: CaptureSession) {
+    private fun cleanupCapture(session: CaptureSession, asyncRelease: Boolean = false) {
         if (session.cleanedUp.compareAndSet(false, true)) {
             session.active.set(false)
-            runCatching { session.recorder.stop() }
-            runCatching { session.recorder.release() }
+            if (asyncRelease) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { session.recorder.stop() }
+                    runCatching { session.recorder.release() }
+                }
+            } else {
+                runCatching { session.recorder.stop() }
+                runCatching { session.recorder.release() }
+            }
         }
         activeCapture.compareAndSet(session, null)
     }
@@ -131,6 +144,48 @@ internal class ProfileVoiceSessionController(
     private var liveChatKey: ProfileConversationKey? = null
     private var liveChatOpening: Long? = null
     private val vad = LocalVoiceActivityDetector()
+    private val floatingOverlay by lazy {
+        VoiceFloatingOverlay(
+            context = context.applicationContext,
+            onToggleMute = { scope.launch(Dispatchers.Main) { toggleLiveMicMute() } },
+            onEndCall = { scope.launch(Dispatchers.Main) { stopLiveVoiceChat() } },
+            onReturnToApp = {
+                val intent = Intent(context.applicationContext, org.hermesmobile.app.MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                runCatching { context.applicationContext.startActivity(intent) }
+            },
+        )
+    }
+
+    fun hasOverlayPermission(): Boolean =
+        runCatching { Settings.canDrawOverlays(context.applicationContext) }.getOrDefault(false)
+
+    private fun isScreenLockedNow(): Boolean {
+        val pm = context.applicationContext.getSystemService(PowerManager::class.java)
+        val km = context.applicationContext.getSystemService(KeyguardManager::class.java)
+        return pm?.isInteractive == false || km?.isKeyguardLocked == true
+    }
+
+    private fun syncFloatingOverlay() {
+        val show = VoiceFloatingOverlayPolicy.shouldShowOverlay(
+            isAppInBackground = !activityVisible,
+            isScreenLocked = isScreenLockedNow(),
+            isSealedProfile = isSealedActive(),
+            phase = liveVoicePhase,
+            hasOverlayPermission = hasOverlayPermission(),
+        )
+        if (!show) {
+            floatingOverlay.dismiss()
+            return
+        }
+        val status = fgsStatusText(liveVoicePhase, localVadEnabled).orEmpty()
+        floatingOverlay.showOrUpdate(
+            statusText = status,
+            level = if (liveVoicePhase == LiveVoicePhase.LISTENING) liveLevel else 0f,
+            paused = isMicMuted || liveVoicePhase == LiveVoicePhase.PAUSED,
+        )
+    }
 
     private fun clearPausedManualBuffer() {
         pausedManualPcm?.fill(0)
@@ -152,6 +207,19 @@ internal class ProfileVoiceSessionController(
 
     private val audioGuard = VoiceAudioGuard(
         context = context,
+        activeDeviceIdsProvider = {
+            setOfNotNull(
+                runCatching { activeCapture.get()?.recorder?.routedDevice?.id }.getOrNull(),
+                runCatching { speechPlayer?.routedDevice?.id }.getOrNull(),
+            )
+        },
+        isAudioActiveProvider = {
+            isRecording || isPlayingSpeech || activeCapture.get() != null
+        },
+        onDuckChanged = { ducked ->
+            val vol = if (ducked) 0.25f else 1.0f
+            runCatching { speechPlayer?.setVolume(vol, vol) }
+        },
         onPauseRequired = { reason ->
             if (liveVoicePhase != LiveVoicePhase.IDLE) {
                 pauseLiveVoiceChat(reason)
@@ -167,12 +235,6 @@ internal class ProfileVoiceSessionController(
                 stopSpeech()
                 onError(reason)
             }
-        },
-        activeDeviceIdsProvider = {
-            setOfNotNull(
-                runCatching { activeCapture.get()?.recorder?.routedDevice?.id }.getOrNull(),
-                runCatching { speechPlayer?.routedDevice?.id }.getOrNull(),
-            )
         },
     )
 
@@ -217,8 +279,11 @@ internal class ProfileVoiceSessionController(
 
     fun setActivityVisible(visible: Boolean) {
         activityVisible = visible
-        if (visible && liveVoicePhase == LiveVoicePhase.IDLE) {
-            onBackgroundKeepAliveChanged(false)
+        if (visible) {
+            floatingOverlay.dismiss()
+            if (liveVoicePhase == LiveVoicePhase.IDLE) {
+                onBackgroundKeepAliveChanged(false)
+            }
         }
     }
 
@@ -468,6 +533,7 @@ internal class ProfileVoiceSessionController(
 
     fun toggleLiveVoicePause() {
         if (liveVoicePhase == LiveVoicePhase.PAUSED) {
+            isMicMuted = false
             resumeLiveVoiceChat()
         } else if (liveVoicePhase != LiveVoicePhase.IDLE) {
             pauseLiveVoiceChat(
@@ -482,6 +548,39 @@ internal class ProfileVoiceSessionController(
         }
     }
 
+    /**
+     * Floating overlay mic mute toggle (L6):
+     * - While LISTENING: mutes mic and pauses capture.
+     * - While TRANSCRIBING/THINKING/SPEAKING: toggles mic mute WITHOUT aborting reply or TTS playback;
+     *   when playback completes, muted state transitions to PAUSED instead of reopening the microphone.
+     * - While PAUSED: unmutes and resumes listening.
+     */
+    fun toggleLiveMicMute() {
+        when (liveVoicePhase) {
+            LiveVoicePhase.PAUSED -> {
+                isMicMuted = false
+                resumeLiveVoiceChat()
+            }
+            LiveVoicePhase.LISTENING -> {
+                isMicMuted = true
+                pauseLiveVoiceChat(
+                    localizedText(
+                        pl = "Mikrofon wyciszony — kliknij Wznów, aby mówić dalej.",
+                        en = "Microphone muted — tap Resume to continue speaking.",
+                        de = "Mikrofon stummgeschaltet — tippe auf Fortsetzen.",
+                        es = "Micrófono silenciado — toca Reanudar para seguir hablando.",
+                        fr = "Micro coupé — appuyez sur Reprendre pour continuer.",
+                    ),
+                )
+            }
+            LiveVoicePhase.TRANSCRIBING, LiveVoicePhase.THINKING, LiveVoicePhase.SPEAKING -> {
+                isMicMuted = !isMicMuted
+                syncFloatingOverlay()
+            }
+            LiveVoicePhase.IDLE -> Unit
+        }
+    }
+
     fun pauseLiveVoiceChat(reason: String? = null) {
         if (liveVoicePhase == LiveVoicePhase.IDLE) return
         clearPendingLiveManualBuffer()
@@ -489,6 +588,7 @@ internal class ProfileVoiceSessionController(
         profileReads().onAssistantTurnCompleted = null
         profileReads().onAssistantTurnFailed = null
         profileReads().cancelVoiceTranscription()
+        profileReads().clearLiveVoiceDraft()
         profileReads().cancelSpeechSynthesis()
         liveVoicePhase = LiveVoicePhase.PAUSED
         pauseReason = reason ?: localizedText(
@@ -546,6 +646,7 @@ internal class ProfileVoiceSessionController(
             return
         }
         pauseReason = null
+        isMicMuted = false
         liveVoiceError = null
         liveChatKey = currentChat.key
         liveChatOpening = currentChat.opening
@@ -556,6 +657,7 @@ internal class ProfileVoiceSessionController(
         when (liveVoicePhase) {
             LiveVoicePhase.LISTENING -> stopCapture(autoSend = true)
             LiveVoicePhase.SPEAKING -> {
+                isMicMuted = false
                 liveTurnGen.incrementAndGet()
                 profileReads().cancelSpeechSynthesis()
                 stopSpeech()
@@ -574,10 +676,12 @@ internal class ProfileVoiceSessionController(
         profileReads().onAssistantTurnCompleted = null
         profileReads().onAssistantTurnFailed = null
         profileReads().cancelVoiceTranscription()
+        profileReads().clearLiveVoiceDraft()
         profileReads().cancelSpeechSynthesis()
         liveVoicePhase = LiveVoicePhase.IDLE
         liveVoiceError = null
         pauseReason = null
+        isMicMuted = false
         liveChatKey = null
         liveChatOpening = null
         pendingMicAction = PendingMicAction.NONE
@@ -587,6 +691,7 @@ internal class ProfileVoiceSessionController(
         stopSpeech()
         audioGuard.deactivate()
         VoiceForegroundService.stop(context)
+        floatingOverlay.dismiss()
         onBackgroundKeepAliveChanged(false)
     }
 
@@ -614,7 +719,9 @@ internal class ProfileVoiceSessionController(
         if (canKeepAlive) {
             onBackgroundKeepAliveChanged(true)
             syncForegroundService()
+            syncFloatingOverlay()
         } else {
+            floatingOverlay.dismiss()
             onBackgroundKeepAliveChanged(false)
             if (liveVoicePhase != LiveVoicePhase.PAUSED) {
                 pauseLiveVoiceChat(
@@ -644,7 +751,7 @@ internal class ProfileVoiceSessionController(
         }
         captureJob?.cancel()
         if (session != null) {
-            cleanupCapture(session)
+            cleanupCapture(session, asyncRelease = true)
         }
         if (activeCapture.get() == null) {
             isRecording = false
@@ -738,6 +845,12 @@ internal class ProfileVoiceSessionController(
         try {
             val mp = MediaPlayer()
             createdPlayer = mp
+            mp.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
             mp.setDataSource(object : MediaDataSource() {
                 override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
                     if (position >= wavBytes.size) return -1
@@ -749,25 +862,45 @@ internal class ProfileVoiceSessionController(
                 override fun close() {}
             })
             mp.setOnCompletionListener {
-                stopSpeech()
-                onCompleted?.invoke()
+                if (speechPlayer === mp) {
+                    stopSpeech()
+                    onCompleted?.invoke()
+                }
             }
             mp.setOnErrorListener { _, _, _ ->
-                failPlayback(
-                    localizedText(
-                        pl = "Błąd odtwarzania audio WAV.",
-                        en = "WAV audio playback error.",
-                        de = "Fehler bei der WAV-Audiowiedergabe.",
-                        es = "Error de reproducción de audio WAV.",
-                        fr = "Erreur de lecture audio WAV.",
-                    ),
-                )
+                if (speechPlayer === mp) {
+                    failPlayback(
+                        localizedText(
+                            pl = "Błąd odtwarzania audio WAV.",
+                            en = "WAV audio playback error.",
+                            de = "Fehler bei der WAV-Audiowiedergabe.",
+                            es = "Error de reproducción de audio WAV.",
+                            fr = "Erreur de lecture audio WAV.",
+                        ),
+                    )
+                }
                 true
             }
-            mp.prepare()
-            mp.start()
             speechPlayer = mp
             isPlayingSpeech = true
+            mp.setOnPreparedListener { prepared ->
+                if (speechPlayer === prepared) {
+                    runCatching { prepared.start() }.onFailure {
+                        failPlayback(
+                            localizedText(
+                                pl = "Nie udało się odtworzyć audio WAV.",
+                                en = "Failed to play WAV audio.",
+                                de = "WAV-Audio konnte nicht abgespielt werden.",
+                                es = "No se pudo reproducir el audio WAV.",
+                                fr = "Impossible de lire l'audio WAV.",
+                            ),
+                        )
+                    }
+                } else {
+                    runCatching { prepared.release() }
+                }
+            }
+            mp.prepareAsync()
             syncForegroundService()
         } catch (_: Exception) {
             if (speechPlayer !== createdPlayer) {
@@ -815,6 +948,7 @@ internal class ProfileVoiceSessionController(
         stopSpeech()
         audioGuard.deactivate()
         VoiceForegroundService.stop(context)
+        floatingOverlay.dismiss()
         onBackgroundKeepAliveChanged(false)
     }
 
@@ -848,6 +982,7 @@ internal class ProfileVoiceSessionController(
             cancelCapture()
             stopSpeech()
             audioGuard.deactivate()
+            floatingOverlay.dismiss()
         }
     }
 
@@ -868,11 +1003,13 @@ internal class ProfileVoiceSessionController(
     private fun syncForegroundService() {
         if (!backgroundFgsEnabled || liveVoicePhase == LiveVoicePhase.IDLE) {
             VoiceForegroundService.stop(context)
+            floatingOverlay.dismiss()
             onBackgroundKeepAliveChanged(false)
             return
         }
         if (!activityVisible && !shouldKeepAliveInBackground()) {
             VoiceForegroundService.stop(context)
+            floatingOverlay.dismiss()
             onBackgroundKeepAliveChanged(false)
             return
         }
@@ -880,6 +1017,7 @@ internal class ProfileVoiceSessionController(
         if (!canRun) {
             backgroundFgsEnabled = false
             VoiceForegroundService.stop(context)
+            floatingOverlay.dismiss()
             onBackgroundKeepAliveChanged(false)
             return
         }
@@ -888,17 +1026,32 @@ internal class ProfileVoiceSessionController(
             context = context,
             statusText = status,
             paused = liveVoicePhase == LiveVoicePhase.PAUSED,
-            includeMic = liveVoicePhase == LiveVoicePhase.LISTENING,
+            includeMic = VoiceFloatingOverlayPolicy.shouldIncludeMicInFgs(liveVoicePhase),
         )
         if (!started) {
             VoiceServiceBridge.isForegroundRunning = false
+            floatingOverlay.dismiss()
             onBackgroundKeepAliveChanged(false)
+        } else {
+            syncFloatingOverlay()
         }
     }
 
     private fun startLiveVoiceTurn() {
         if (!isSameLiveConversation()) {
             stopLiveVoiceChat()
+            return
+        }
+        if (isMicMuted) {
+            pauseLiveVoiceChat(
+                localizedText(
+                    pl = "Mikrofon wyciszony — kliknij Wznów, aby mówić dalej.",
+                    en = "Microphone muted — tap Resume to continue speaking.",
+                    de = "Mikrofon stummgeschaltet — tippe auf Fortsetzen.",
+                    es = "Micrófono silenciado — toca Reanudar para seguir hablando.",
+                    fr = "Micro coupé — appuyez sur Reprendre pour continuer.",
+                ),
+            )
             return
         }
         val sGen = liveSessionGen.get()
@@ -944,7 +1097,19 @@ internal class ProfileVoiceSessionController(
                                     profileReads().state.chat?.key == expectedKey &&
                                     profileReads().state.chat?.opening == expectedOpening
                                 ) {
-                                    startLiveVoiceTurn()
+                                    if (isMicMuted) {
+                                        pauseLiveVoiceChat(
+                                            localizedText(
+                                                pl = "Mikrofon wyciszony — kliknij Wznów, aby mówić dalej.",
+                                                en = "Microphone muted — tap Resume to continue speaking.",
+                                                de = "Mikrofon stummgeschaltet — tippe auf Fortsetzen.",
+                                                es = "Micrófono silenciado — toca Reanudar para seguir hablando.",
+                                                fr = "Micro coupé — appuyez sur Reprendre pour continuer.",
+                                            ),
+                                        )
+                                    } else {
+                                        startLiveVoiceTurn()
+                                    }
                                 }
                             }
                         }
@@ -982,6 +1147,7 @@ internal class ProfileVoiceSessionController(
             return
         }
         pauseReason = null
+        isMicMuted = false
         liveVoiceError = null
         submitLiveVoicePcm(copy, sampleRate = 16000, expectedKey = expectedKey, expectedOpening = expectedOpening, autoSend = true, liveMode = true)
         copy.fill(0)
@@ -1011,6 +1177,7 @@ internal class ProfileVoiceSessionController(
     ) {
         val wav = wrapPcm16ToWav(rawPcm, sampleRate)
         if (liveMode) {
+            audioGuard.abandonFocus()
             liveVoicePhase = LiveVoicePhase.TRANSCRIBING
             syncForegroundService()
         }
@@ -1031,16 +1198,30 @@ internal class ProfileVoiceSessionController(
                     c != null && c.key == expectedKey && c.opening == expectedOpening
                 ) {
                     if (text.isBlank()) {
-                        liveVoiceError = localizedText(
-                            pl = "Nie rozpoznano mowy — spróbuj ponownie.",
-                            en = "No speech recognized — please try again.",
-                            de = "Keine Sprache erkannt — bitte erneut versuchen.",
-                            es = "No se reconoció voz — inténtalo de nuevo.",
-                            fr = "Aucune parole reconnue — veuillez réessayer.",
-                        )
-                        liveVoicePhase = LiveVoicePhase.LISTENING
-                        syncForegroundService()
-                        startCapture(liveMode = true)
+                        if (isMicMuted) {
+                            pauseLiveVoiceChat(
+                                localizedText(
+                                    pl = "Mikrofon wyciszony — kliknij Wznów, aby mówić dalej.",
+                                    en = "Microphone muted — tap Resume to continue speaking.",
+                                    de = "Mikrofon stummgeschaltet — tippe auf Fortsetzen.",
+                                    es = "Micrófono silenciado — toca Reanudar para seguir hablando.",
+                                    fr = "Micro coupé — appuyez sur Reprendre pour continuer.",
+                                ),
+                            )
+                        } else {
+                            liveVoiceError = localizedText(
+                                pl = "Nie rozpoznano mowy — spróbuj ponownie.",
+                                en = "No speech recognized — please try again.",
+                                de = "Keine Sprache erkannt — bitte erneut versuchen.",
+                                es = "No se reconoció voz — inténtalo de nuevo.",
+                                fr = "Aucune parole reconnue — veuillez réessayer.",
+                            )
+                            liveVoicePhase = LiveVoicePhase.LISTENING
+                            syncForegroundService()
+                            if (!startCapture(liveMode = true) && liveVoicePhase == LiveVoicePhase.LISTENING) {
+                                pauseLiveVoiceChat()
+                            }
+                        }
                     } else {
                         liveVoicePhase = LiveVoicePhase.THINKING
                         syncForegroundService()
@@ -1193,6 +1374,7 @@ internal class ProfileVoiceSessionController(
             }
             val buf = ByteArray(960) // ~30 ms at 16 kHz mono PCM16 for 60 FPS metering + responsive VAD
             var lastUiUpdate = 0L
+            var lastOverlayPolicyCheck = 0L
             var noSpeechTimedOut = false
             var hitTimeLimit = false
             var captureReadError: String? = null
@@ -1233,6 +1415,14 @@ internal class ProfileVoiceSessionController(
                                     if (liveMode && localVadEnabled) {
                                         vadSpeechDetected = frame.speechDetected
                                         vadSilenceProgress = frame.silenceProgress
+                                    }
+                                    if (liveMode && !activityVisible) {
+                                        if (now - lastOverlayPolicyCheck >= 1_000L) {
+                                            lastOverlayPolicyCheck = now
+                                            syncFloatingOverlay()
+                                        } else {
+                                            floatingOverlay.updateLevel(frame.level)
+                                        }
                                     }
                                 }
                             }

@@ -276,10 +276,10 @@ def test_r9_cli_safe_app_config_rejects_oversized_and_accepts_valid(tmp_path):
     from hermes_mobile_bridge.cli import _read_safe_app_config_json
 
     valid = tmp_path / 'desktop-app.json'
-    valid.write_text(json.dumps({'expected_profile_id': 'D:\\HermesHome'}), encoding='utf-8')
+    valid.write_text(json.dumps({'expected_profile_id': 'Canonical/Fixture-Home'}), encoding='utf-8')
     parsed = _read_safe_app_config_json(valid)
     assert parsed is not None
-    assert parsed['expected_profile_id'] == 'D:\\HermesHome'
+    assert parsed['expected_profile_id'] == 'Canonical/Fixture-Home'
 
     oversized = tmp_path / 'huge.json'
     oversized.write_bytes(b' ' * 70000)

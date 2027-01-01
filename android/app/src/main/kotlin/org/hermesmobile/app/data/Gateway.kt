@@ -43,9 +43,10 @@ internal fun HttpFailure.isQueueRefusal(): Boolean =
         else -> false
     }
 
-open class Gateway(base: String, private val token: String, pin: String) {
+open class Gateway(base: String, private val token: String, private val pin: String) {
     private val root = base.trimEnd('/').toHttpUrl()
     private val client: OkHttpClient
+    private val getClient: OkHttpClient
 
     init {
         require(
@@ -59,6 +60,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
         }
         require(isValidCertificatePin(pin)) { "Wymagany prawidłowy pin certyfikatu TLS sha256/…" }
         client = sharedClient(root.toString(), root.host, pin)
+        getClient = sharedGetClient(root.toString(), root.host, pin)
     }
 
 
@@ -71,6 +73,9 @@ open class Gateway(base: String, private val token: String, pin: String) {
         val started = ClientDiagnostics.start()
         val reqCid = "hm-${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}"
         val request = ordinaryRequest(path).header("X-Correlation-Id", reqCid)
+        if (path == "/device-auth/exchanges") {
+            request.header("X-Hermes-Token-TTL-Support", "3600")
+        }
         val delivery = deliveryHeaders.get()
         delivery?.let { headers ->
             headers.sent?.let { request.tag(Sent::class.java, Sent(it)) } // Local to this Call, never an HTTP header.
@@ -242,6 +247,11 @@ open class Gateway(base: String, private val token: String, pin: String) {
             (cursor?.let { "&cursor=${profileCursor(it)}" } ?: ""), ref)
     }
 
+    internal fun profileCompactViewRequest(ref: String, session: String, cursor: String?): Request {
+        return profileRequest("/sessions/${pathSegment(session)}/view?limit=${MobileViewPages.LIMIT}" +
+            (cursor?.let { "&cursor=${profileCursor(it)}" } ?: "") + "&compact_ops=1", ref)
+    }
+
     private fun profileCursor(cursor: String): String {
         require(MobileViewPages.opaque(cursor) && cursor.length <= 16384)
         return segment(cursor)
@@ -251,7 +261,31 @@ open class Gateway(base: String, private val token: String, pin: String) {
         profileGet(profileRequest("/sessions" + (cursor?.let { "?cursor=${profileCursor(it)}" } ?: ""), ref), budget)
 
     internal open fun profileHistory(ref: String, session: String, cursor: String?, budget: ViewReadBudget): JSONObject =
-        profileGet(profileViewRequest(ref, session, cursor), budget)
+        profileGet(profileCompactViewRequest(ref, session, cursor), budget)
+
+    internal open fun profileSessionOperations(
+        ref: String,
+        sessionId: String,
+        fromRowId: String,
+        toRowId: String,
+        offset: Int = 0,
+        limit: Int = 30,
+        budget: ViewReadBudget,
+    ): JSONObject {
+        require(fromRowId.length in 1..128 && MobileViewPages.opaque(fromRowId))
+        require(toRowId.length in 1..128 && MobileViewPages.opaque(toRowId))
+        require(offset in 0..5000 && limit in 1..100)
+        return profileGet(
+            profileRequest(
+                "/sessions/${pathSegment(sessionId)}/operations" +
+                    "?from_row_id=${segment(fromRowId)}" +
+                    "&to_row_id=${segment(toRowId)}" +
+                    "&offset=$offset&limit=$limit",
+                ref,
+            ),
+            budget,
+        )
+    }
 
     internal open fun profileSubmit(
         ref: String,
@@ -261,6 +295,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
         attachments: List<String> = emptyList(),
         expectedVisibleHead: String? = null,
         onCallCreated: ((Call) -> Unit)? = null,
+        onWireStart: (() -> Unit)? = null,
     ): JSONObject {
         require(validLocalProfileRef(ref))
         require(token.isNotBlank())
@@ -284,6 +319,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
         val transport = client.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
         val call = transport.newCall(request)
         onCallCreated?.invoke(call)
+        onWireStart?.invoke()
         return call.execute().use { response ->
             if (!response.isSuccessful) {
                 val detail = runCatching {
@@ -302,14 +338,99 @@ open class Gateway(base: String, private val token: String, pin: String) {
         return profileGet(profileRequest("/submissions/${pathSegment(submissionId)}", ref), budget)
     }
 
-    internal open fun profileCreateSession(ref: String, title: String, requestId: String): JSONObject {
+    internal open fun profileCreateSession(
+        ref: String,
+        title: String,
+        requestId: String,
+        projectId: String? = null,
+    ): JSONObject {
         require(validLocalProfileRef(ref) && token.isNotBlank())
         val payload = JSONObject().put("title", title).put("request_id", requestId)
+        if (!projectId.isNullOrBlank()) {
+            payload.put("project_id", projectId.trim())
+        }
         val request = ordinaryRequest("/sessions")
             .header("X-Hermes-Profile-Ref", ref)
             .post(oneShot(payload.toString().toRequestBody("application/json".toMediaType())))
             .build()
         return executeProfileJson(request)
+    }
+
+    internal open fun profileProjects(ref: String, budget: ViewReadBudget): JSONObject {
+        require(validLocalProfileRef(ref) && token.isNotBlank())
+        return profileGet(profileRequest("/projects", ref), budget)
+    }
+
+    internal open fun profileSessionFiles(
+        ref: String,
+        sessionId: String,
+        budget: ViewReadBudget,
+    ): JSONObject {
+        require(validLocalProfileRef(ref) && token.isNotBlank() && sessionId.isNotBlank())
+        return profileGet(profileRequest("/sessions/${pathSegment(sessionId)}/files", ref), budget)
+    }
+
+    internal open fun profileDeleteArtifact(ref: String, artifactId: String) {
+        require(validLocalProfileRef(ref) && token.isNotBlank() && artifactId.isNotBlank())
+        val request = ordinaryRequest("/artifacts/${strictPathSegment(artifactId)}")
+            .header("X-Hermes-Profile-Ref", ref)
+            .delete()
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful && response.code != 404) {
+                throw response.asHttpFailure()
+            }
+        }
+    }
+
+    internal open fun pcHealth(budget: ViewReadBudget): JSONObject {
+        require(token.isNotBlank())
+        return profileGet(ordinaryRequest("/pc-health").get().build(), budget)
+    }
+
+    internal open fun openLiveStream(
+        onMessage: (String) -> Unit,
+        onConnected: () -> Unit,
+        onClosed: (Int) -> Unit,
+    ): WebSocket {
+        require(token.isNotBlank() && !token.startsWith("wk1_")) {
+            "Wymagany pełny token dostępu dla strumienia live"
+        }
+        val wsUrl = root.toString().trimEnd('/').replaceFirst("https://", "wss://") + "/mobile/v1/live"
+        val request = Request.Builder()
+            .url(wsUrl)
+            .header("Authorization", "Bearer $token")
+            .header("X-Hermes-Mobile-Protocol", MobileProtocol.CURRENT.toString())
+            .build()
+        val streamClient = backgroundStreamClient(root.toString(), pin)
+        val closedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun notifyClosed(code: Int) {
+            if (closedOnce.compareAndSet(false, true)) {
+                onClosed(code)
+            }
+        }
+        return streamClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                onConnected()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                onMessage(text)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                runCatching { webSocket.close(1000, null) }
+                notifyClosed(code)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                notifyClosed(code)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                notifyClosed(response?.code ?: 1006)
+            }
+        })
     }
 
     internal open fun profileRequests(ref: String, sessionId: String, budget: ViewReadBudget): JSONObject {
@@ -379,7 +500,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
             .header("X-Hermes-Profile-Ref", ref)
             .post(oneShot("{}".toRequestBody("application/json".toMediaType())))
             .build()
-        return executeProfileJson(request)
+        return executeProfileJson(request, readTimeoutSec = 120L, callTimeoutSec = 150L)
     }
 
     internal open fun profileDecide(
@@ -432,7 +553,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
             .header("X-Hermes-Profile-Ref", ref)
             .post(oneShot(body))
             .build()
-        return executeProfileJson(request, onCallCreated)
+        return executeProfileJson(request, onCallCreated, writeTimeoutSec = 90L, readTimeoutSec = 60L, callTimeoutSec = 180L)
     }
 
     internal open fun callWithHeader(
@@ -457,7 +578,11 @@ open class Gateway(base: String, private val token: String, pin: String) {
             .header("X-Hermes-Profile-Ref", ref)
             .get()
             .build()
-        client.newCall(request).execute().use { response ->
+        val transport = getClient.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(300, TimeUnit.SECONDS)
+            .build()
+        transport.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw response.asHttpFailure()
             return requireNotNull(response.body).byteStream().use { it.readBounded(25 * 1024 * 1024) }
         }
@@ -473,10 +598,27 @@ open class Gateway(base: String, private val token: String, pin: String) {
             .header("X-Hermes-Profile-Ref", ref)
             .get()
             .build()
-        val call = client.newCall(request)
+        val transport = getClient.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(300, TimeUnit.SECONDS)
+            .build()
+        val call = transport.newCall(request)
         onCallCreated?.invoke(call)
         call.execute().use { response ->
-            if (!response.isSuccessful) throw response.asHttpFailure()
+            if (!response.isSuccessful) {
+                val rawBody = runCatching {
+                    String(response.body!!.byteStream().use { it.readBounded(16 * 1024) }, Charsets.UTF_8)
+                }.getOrNull()
+                val detail = rawBody?.let { runCatching { JSONObject(it) }.getOrNull()?.optJSONObject("detail") }
+                val safe = detail?.let { value ->
+                    JSONObject().also { target ->
+                        for (key in listOf("code", "message")) {
+                            if (value.has(key)) target.put(key, value.opt(key))
+                        }
+                    }
+                }
+                throw response.asHttpFailure(safe)
+            }
             return requireNotNull(response.body).byteStream().use { it.readBounded(64 * 1024 * 1024) }
         }
     }
@@ -559,7 +701,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
             .build()
         val transport = client.newBuilder()
             .readTimeout(90, TimeUnit.SECONDS)
-            .callTimeout(180, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
             .build()
         try {
             val call = transport.newCall(request)
@@ -683,7 +825,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
         if (!expectedProvider.isNullOrBlank()) {
             builder.header("X-Hermes-Expected-Voice-Provider", expectedProvider)
         }
-        return executeProfileJson(builder.build(), onCallCreated)
+        return executeProfileJson(builder.build(), onCallCreated, writeTimeoutSec = 90L, readTimeoutSec = 60L, callTimeoutSec = 180L)
     }
 
     internal open fun profileVoiceGet(ref: String, sessionId: String, voiceId: String, budget: ViewReadBudget): JSONObject {
@@ -709,7 +851,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
         if (!expectedProvider.isNullOrBlank()) {
             builder.header("X-Hermes-Expected-Voice-Provider", expectedProvider)
         }
-        return executeProfileJson(builder.build(), onCallCreated)
+        return executeProfileJson(builder.build(), onCallCreated, writeTimeoutSec = 90L, readTimeoutSec = 60L, callTimeoutSec = 180L)
     }
 
     internal open fun profileSpeechGet(ref: String, sessionId: String, requestId: String, budget: ViewReadBudget): JSONObject {
@@ -730,7 +872,11 @@ open class Gateway(base: String, private val token: String, pin: String) {
             .header("X-Hermes-Profile-Ref", ref)
             .get()
             .build()
-        val call = client.newCall(request)
+        val transport = getClient.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(300, TimeUnit.SECONDS)
+            .build()
+        val call = transport.newCall(request)
         onCallCreated?.invoke(call)
         call.execute().use { response ->
             if (!response.isSuccessful) throw response.asHttpFailure()
@@ -743,8 +889,15 @@ open class Gateway(base: String, private val token: String, pin: String) {
     private fun executeProfileJson(
         request: Request,
         onCallCreated: ((Call) -> Unit)? = null,
+        writeTimeoutSec: Long? = null,
+        readTimeoutSec: Long? = null,
+        callTimeoutSec: Long? = null,
     ): JSONObject {
-        val transport = client.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+        val builder = client.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        if (writeTimeoutSec != null) builder.writeTimeout(writeTimeoutSec, TimeUnit.SECONDS)
+        if (readTimeoutSec != null) builder.readTimeout(readTimeoutSec, TimeUnit.SECONDS)
+        if (callTimeoutSec != null) builder.callTimeout(callTimeoutSec, TimeUnit.SECONDS)
+        val transport = builder.build()
         val call = transport.newCall(request)
         onCallCreated?.invoke(call)
         return call.execute().use { response ->
@@ -772,9 +925,9 @@ open class Gateway(base: String, private val token: String, pin: String) {
     }
 
     private fun profileGet(request: Request, budget: ViewReadBudget): JSONObject {
-        val remaining = budget.remainingMillis().coerceAtMost(4900)
+        val remaining = budget.remainingMillis().coerceAtMost(15_000)
         if (remaining < 1) throw ViewPageUnavailable("VIEW_BUDGET_EXHAUSTED")
-        val call = client.newCall(request.newBuilder()
+        val call = getClient.newCall(request.newBuilder()
             .header("X-Hermes-Mobile-Read-Budget-Ms", remaining.toString()).build())
         budget.attach(call)
         try {
@@ -810,6 +963,9 @@ open class Gateway(base: String, private val token: String, pin: String) {
         private val clients = object : LinkedHashMap<Pair<String, String>, OkHttpClient>(8, .75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, OkHttpClient>?) = size > 4
         }
+        private val getClients = object : LinkedHashMap<Pair<String, String>, OkHttpClient>(8, .75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, OkHttpClient>?) = size > 4
+        }
         internal fun isValidCertificatePin(pin: String): Boolean {
             if (!pin.startsWith("sha256/") || pin.length != 51) return false
             val decoded = runCatching {
@@ -841,6 +997,17 @@ open class Gateway(base: String, private val token: String, pin: String) {
             }
         }
 
+        @Synchronized
+        internal fun sharedGetClient(root: String, host: String, pin: String): OkHttpClient {
+            val base = sharedClient(root, host, pin)
+            return getClients.getOrPut(root to pin) {
+                base.newBuilder()
+                    .connectionPool(ConnectionPool(5, 25, TimeUnit.SECONDS))
+                    .retryOnConnectionFailure(true)
+                    .build()
+            }
+        }
+
         /** Long-lived pinned client for the notification WebSocket (no call timeout, 25 s pings). */
         internal fun backgroundStreamClient(base: String, pin: String): OkHttpClient {
             val root = base.trimEnd('/').toHttpUrl()
@@ -858,6 +1025,7 @@ open class Gateway(base: String, private val token: String, pin: String) {
         @Synchronized
         internal fun evictIdleConnections() {
             clients.values.forEach { runCatching { it.connectionPool.evictAll() } }
+            getClients.values.forEach { runCatching { it.connectionPool.evictAll() } }
         }
 
         fun segment(value: String): String =

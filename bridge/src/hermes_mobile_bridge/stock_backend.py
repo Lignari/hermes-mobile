@@ -46,13 +46,19 @@ from .stock_control import (
     stock_pc_identity,
 )
 from .view_projection import (
+    _SECRET_OP_KEY_RE,
     _is_visible_conversation_row,
+    _raw_row_id,
+    compact_visible_rows_to_groups,
     compute_head_fingerprint,
     decode_cursor,
     extract_trailing_tool_media,
     needs_boundary_media_lookback,
+    needs_boundary_media_lookback_fast,
     project_display_row,
+    project_operation_steps_slice,
     project_view_page,
+    redact_operation_text,
 )
 
 _STOCK_PROFILE_NS = uuid.UUID('7d3c2b1a-9f8e-4c5d-8a1b-3e2f4a5b6c7d')
@@ -497,8 +503,31 @@ class _LiveSessionState:
     replay_epoch: str | None = None
     last_sequence: int | None = None
     streaming_text: str = ''
+    delta_pending: str = ''
+    delta_pending_offset: int = 0
+    delta_last_flush_mono: float = 0.0
+    delta_flush_handle: Any = None
+    ops_last_emit_mono: float = 0.0
+    ops_flush_handle: Any = None
+    ops_pending_emit: bool = False
+    list_ops_last_emit_mono: float = 0.0
+    operations: list[dict[str, Any]] = field(default_factory=list)
     # Local ordering also covers unnumbered events and concurrent RPC snapshots.
     revision: int = 0
+
+    def cancel_pending_delta_timer(self) -> None:
+        handle = self.delta_flush_handle
+        self.delta_flush_handle = None
+        if handle is not None:
+            with contextlib.suppress(Exception):
+                handle.cancel()
+
+    def cancel_pending_ops_timer(self) -> None:
+        handle = self.ops_flush_handle
+        self.ops_flush_handle = None
+        if handle is not None:
+            with contextlib.suppress(Exception):
+                handle.cancel()
 
     def finish_turn(self) -> None:
         self.revision += 1
@@ -506,6 +535,14 @@ class _LiveSessionState:
         self.active_tool = None
         self.stage = None
         self.streaming_text = ''
+        self.delta_pending = ''
+        self.delta_pending_offset = 0
+        self.delta_last_flush_mono = 0.0
+        self.cancel_pending_delta_timer()
+        self.cancel_pending_ops_timer()
+        self.ops_pending_emit = False
+        self.ops_last_emit_mono = 0.0
+        self.list_ops_last_emit_mono = 0.0
         self.retire_prompts(self.execution_generation)
 
     def retire_prompts(self, generation: int | None) -> None:
@@ -513,6 +550,91 @@ class _LiveSessionState:
             requested = item.get('execution_generation')
             if generation is None or requested is None or requested <= generation:
                 self.pending.pop(prompt_id, None)
+
+
+_MAX_LIVE_OPERATIONS = 64
+_LIVE_OPS_FULL_DETAIL_TAIL = 30
+_LIVE_OPS_EMIT_INTERVAL_S = 0.45
+_LIVE_LIST_OPS_EMIT_INTERVAL_S = 1.0
+
+
+def _serialize_live_operations(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep args_summary/result_preview only on the newest live ops to save mobile bandwidth."""
+    total = len(ops)
+    cutoff = max(0, total - _LIVE_OPS_FULL_DETAIL_TAIL)
+    out: list[dict[str, Any]] = []
+    for idx, op in enumerate(ops):
+        if idx < cutoff:
+            slim = {k: v for k, v in op.items() if k not in ('args_summary', 'result_preview')}
+            out.append(slim)
+        else:
+            out.append(dict(op))
+    return out
+
+
+def _redact_op_value(val: Any, depth: int = 0) -> Any:
+    if depth > 4:
+        return '…'
+    if isinstance(val, dict):
+        out: dict[str, Any] = {}
+        for k, v in list(val.items())[:12]:
+            ks = str(k)
+            if _SECRET_OP_KEY_RE.search(ks):
+                out[ks] = '[redacted]'
+            else:
+                out[ks] = _redact_op_value(v, depth + 1)
+        return out
+    if isinstance(val, list):
+        return [_redact_op_value(x, depth + 1) for x in val[:8]]
+    if isinstance(val, str):
+        cleaned = redact_operation_text(' '.join(val.split()))
+        if len(cleaned) > 160:
+            cleaned = cleaned[:159] + '…'
+        return cleaned
+    return val
+
+
+def _summarize_tool_args(payload: dict[str, Any]) -> str | None:
+    raw_args = payload.get('args') or payload.get('tool_args') or payload.get('arguments') or payload.get('input')
+    if raw_args is None:
+        for k in ('command', 'path', 'file_path', 'url', 'query', 'summary'):
+            v = payload.get(k)
+            if isinstance(v, str) and v.strip():
+                raw_args = {k: v.strip()}
+                break
+    if raw_args is None:
+        return None
+    if isinstance(raw_args, str):
+        s = raw_args.strip()
+        if s.startswith('{'):
+            with contextlib.suppress(ValueError):
+                raw_args = json.loads(s)
+    if isinstance(raw_args, dict):
+        redacted = _redact_op_value(raw_args)
+        parts = []
+        for k, v in redacted.items():
+            parts.append(f'{k}={v}')
+        summary = ', '.join(parts)
+    else:
+        summary = str(_redact_op_value(raw_args))
+    summary = redact_operation_text(' '.join(summary.split())).strip()
+    if not summary:
+        return None
+    return summary[:240]
+
+
+def _summarize_tool_result(payload: dict[str, Any]) -> str | None:
+    raw = payload.get('result') or payload.get('output') or payload.get('content') or payload.get('error') or payload.get('summary')
+    if raw is None:
+        return None
+    if isinstance(raw, (dict, list)):
+        text = json.dumps(_redact_op_value(raw), ensure_ascii=False)
+    else:
+        text = str(raw)
+    text = redact_operation_text(text).strip()
+    if not text:
+        return None
+    return text[:1024]
 
 
 _VALID_REASONING_EFFORTS = frozenset({'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'reset'})
@@ -583,8 +705,30 @@ def _clean_label(value: Any, fallback: str) -> str:
     return cleaned[:64]
 
 
+def _opaque_project_id(raw_pid: str, resolved_path: Path | None = None) -> str:
+    """Return a deterministic opaque project ID that never leaks PC filesystem paths (FR-064, M2)."""
+    seed = os.path.normcase(os.path.normpath(str(resolved_path))) if resolved_path is not None else raw_pid
+    digest_hex = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:16]
+    return f'prj_{digest_hex}'
+
+
+def _utf16_len(text: str) -> int:
+    """Return length in UTF-16 code units to match Android/Kotlin String.length for emoji/non-BMP chars (N1)."""
+    return len(text.encode('utf-16-le', 'surrogatepass')) // 2
+
+
+def _safe_project_label(raw_label: str, fallback: str = 'Project') -> str:
+    """Ensure wire project labels never expose raw PC filesystem paths, including ~/... (M2, N11)."""
+    s = raw_label.strip() if isinstance(raw_label, str) else ''
+    if s and ('\\' in s or ':/' in s or s.startswith(('/', '~/', './', '../')) or s.count('/') >= 2):
+        tail = s.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1].strip()
+        if tail:
+            s = tail
+    return _clean_label(s, fallback)
+
+
 def _extract_project_map(tree_payload: Any) -> dict[str, tuple[str, str]]:
-    """Map session_id -> (project_id, project_name) from stock /api/profiles/projects/tree."""
+    """Map session_id -> (opaque_project_id, safe_project_name) from stock /api/profiles/projects/tree."""
     mapping: dict[str, tuple[str, str]] = {}
     if not isinstance(tree_payload, dict):
         return mapping
@@ -606,19 +750,29 @@ def _extract_project_map(tree_payload: Any) -> dict[str, tuple[str, str]]:
     for proj in projects:
         if not isinstance(proj, dict):
             continue
-        pid = str(proj.get('id') or proj.get('mergeKey') or proj.get('project_id') or '').strip()
-        pname = str(proj.get('name') or proj.get('title') or pid).strip()
-        if not pid or not pname:
+        raw_pid = str(proj.get('id') or proj.get('mergeKey') or proj.get('project_id') or '').strip()
+        raw_label = str(proj.get('label') or proj.get('name') or proj.get('title') or raw_pid).strip()
+        if not raw_pid or not raw_label:
             continue
-        _collect(proj.get('sessions'), pid, pname)
-        _collect(proj.get('session_ids'), pid, pname)
+        raw_path = proj.get('path') or proj.get('cwd') or proj.get('root') or proj.get('workspace')
+        resolved_path: Path | None = None
+        if isinstance(raw_path, str) and raw_path.strip() and not _is_unc_or_device(raw_path.strip()):
+            cand = Path(os.path.normpath(os.path.expanduser(raw_path.strip())))
+            if cand.is_absolute() and '..' not in cand.parts:
+                resolved_path = cand
+        opaque_pid = _opaque_project_id(raw_pid, resolved_path)
+        pname = _safe_project_label(raw_label, 'Project')
+        _collect(proj.get('sessions'), opaque_pid, pname)
+        _collect(proj.get('session_ids'), opaque_pid, pname)
+        _collect(proj.get('sessionIds'), opaque_pid, pname)
+        _collect(proj.get('previewSessions'), opaque_pid, pname)
         for group_key in ('branches', 'worktrees', 'lanes'):
             groups = proj.get(group_key)
             if isinstance(groups, list):
                 for grp in groups:
                     if isinstance(grp, dict):
-                        _collect(grp.get('sessions'), pid, pname)
-                        _collect(grp.get('session_ids'), pid, pname)
+                        _collect(grp.get('sessions'), opaque_pid, pname)
+                        _collect(grp.get('session_ids'), opaque_pid, pname)
     return mapping
 
 
@@ -657,6 +811,53 @@ def _extract_project_roots(tree_payload: Any) -> list[Path]:
     if isinstance(projects, list):
         _visit(projects, 0)
     return roots
+
+
+def _extract_project_catalog(tree_payload: Any) -> tuple[list[dict[str, Any]], dict[str, tuple[str, Path]]]:
+    """Extract safe opaque wire project choices (zero raw PC paths) + server-side opaque_id -> (stock_id, Path) map."""
+    catalog: list[dict[str, Any]] = []
+    paths_by_id: dict[str, tuple[str, Path]] = {}
+    if not isinstance(tree_payload, dict):
+        return catalog, paths_by_id
+    projects = tree_payload.get('projects')
+    if not isinstance(projects, list):
+        return catalog, paths_by_id
+    seen_ids: set[str] = set()
+    for proj in projects:
+        if not isinstance(proj, dict):
+            continue
+        if proj.get('isNoProject') is True:
+            continue
+        raw_pid = str(proj.get('id') or proj.get('mergeKey') or proj.get('project_id') or '').strip()
+        label = str(proj.get('label') or proj.get('name') or proj.get('title') or '').strip()
+        raw_path = proj.get('path') or proj.get('cwd') or proj.get('root') or proj.get('workspace')
+        if not raw_pid or not label or len(raw_pid) > 512:
+            continue
+        if any(ord(c) < 32 or ord(c) == 127 for c in raw_pid):
+            continue
+        if not isinstance(raw_path, str) or not raw_path.strip() or _is_unc_or_device(raw_path.strip()):
+            continue
+        p = Path(os.path.normpath(os.path.expanduser(raw_path.strip())))
+        if not p.is_absolute() or '..' in p.parts or p == Path(p.anchor) or _has_reparse_in_chain(p):
+            continue
+        opaque_id = _opaque_project_id(raw_pid, p)
+        if opaque_id in seen_ids:
+            continue
+        clean_label = _safe_project_label(label, p.name or 'Project')
+        raw_count = proj.get('sessionCount')
+        if raw_count is None:
+            raw_count = proj.get('session_count')
+        if raw_count is None and isinstance(proj.get('sessionIds'), list):
+            raw_count = len(proj['sessionIds'])
+        session_count = raw_count if type(raw_count) is int and raw_count >= 0 else 0
+        seen_ids.add(opaque_id)
+        paths_by_id[opaque_id] = (raw_pid, p)
+        catalog.append({
+            'project_id': opaque_id,
+            'label': clean_label,
+            'session_count': session_count,
+        })
+    return catalog, paths_by_id
 
 
 def _normalize_pending_item(raw: Any, default_kind: str = 'approval') -> dict[str, Any] | None:
@@ -765,9 +966,17 @@ class StockHermesBackend:
         self._profiles_by_name: dict[str, _ProfileEntry] = {}
 
         self._connect_lock = asyncio.Lock()
-        self._rpc_lock = asyncio.Lock()
+        self._ticket_lock = asyncio.Lock()
         self._http_client: httpx.AsyncClient | None = None
         self._http_tickets: dict[str, tuple[str, float]] = {}
+        self._last_health_ok_mono: float = 0.0
+        self._last_profiles_refresh_mono: float = 0.0
+        self._last_served_profiles_sig: Any = None
+        self._last_media_roots_synced: dict[str, list[Path]] | None = None
+        self._last_ws_roots_synced: dict[str, list[Path]] | None = None
+        self._consecutive_rpc_timeouts: int = 0
+        self._ws_stale: bool = False
+        self._ops_steps_cache: dict[tuple[str, str, str, str], tuple[float, list[dict[str, Any]]]] = {}
 
         self._ws: Any = None
         self._ws_reader: asyncio.Task[None] | None = None
@@ -797,16 +1006,33 @@ class StockHermesBackend:
         self._metadata_store = None
         self._profile_workspace_roots: dict[str, set[Path]] = {}
         self._profile_project_roots: dict[str, set[Path]] = {}
+        self._project_catalog: dict[str, list[dict[str, Any]]] = {}
+        self._project_paths_by_profile: dict[str, dict[str, Path]] = {}
         self._project_reads: dict[tuple[int, str], asyncio.Task[dict[str, tuple[str, str]]]] = {}
         self._profile_session_roots: dict[str, set[Path]] = {}
         self._profile_media_roots: dict[str, list[Path]] = {}
         self.on_profile_workspace_roots_discovered: Callable[[str, list[Path]], None] | None = None
         self.on_profile_workspace_roots_synced: Callable[[dict[str, list[Path]]], None] | None = None
         self.on_profile_media_roots_synced: Callable[[dict[str, list[Path]]], None] | None = None
+        self.on_live_stream_event: Callable[[dict[str, Any]], Any] | None = None
+        self.on_activity_changed: Callable[[], Any] | None = None
 
     def _evict_session_maps_if_needed(self, max_entries: int = 512) -> None:
-        for mapping in (self._live_sessions, self._session_titles, self._session_meta):
-            while len(mapping) > max_entries:
+        if len(self._live_sessions) > max_entries:
+            evictable = [
+                k for k, st in self._live_sessions.items()
+                if st.execution_state != 'running' and not st.pending
+            ]
+            for k in evictable:
+                if len(self._live_sessions) <= max_entries:
+                    break
+                st = self._live_sessions.pop(k, None)
+                if st is not None:
+                    st.cancel_pending_delta_timer()
+                    st.cancel_pending_ops_timer()
+        meta_cap = max(max_entries, 2048)
+        for mapping in (self._session_titles, self._session_meta):
+            while len(mapping) > meta_cap:
                 mapping.pop(next(iter(mapping)), None)
 
     def get_push_context(self, profile_ref: str, session_id: str) -> tuple[str | None, str | None]:
@@ -883,6 +1109,7 @@ class StockHermesBackend:
             and self._authority_epoch is not None
             and self._api_origin is not None
             and self._ws is not None
+            and not self._ws_stale
             and self._ws_reader is not None
             and not self._ws_reader.done()
         )
@@ -950,10 +1177,35 @@ class StockHermesBackend:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await reader
 
+    def _clear_live_sessions_with_refresh(self, *, reason: str = 'ws_reconnect') -> None:
+        """Cancel pending delta timers and notify connected mobile clients to resync after WS reset (N9)."""
+        previous = list(self._live_sessions.items())
+        self._live_sessions.clear()
+        for (pname, sid), st in previous:
+            st.cancel_pending_delta_timer()
+            st.cancel_pending_ops_timer()
+            st.ops_pending_emit = False
+            if st.execution_state == 'running' or st.streaming_text or st.operations:
+                st.execution_state = 'unknown'
+                st.streaming_text = ''
+                st.delta_pending = ''
+                st.operations.clear()
+                self._emit_live_stream(pname, sid, 'chat_refresh', st, reason=reason)
+
     async def _reset_runtime(self) -> None:
         await self._drop_ws()
+        old_client = self._http_client
+        self._http_client = None
+        if old_client is not None:
+            with contextlib.suppress(Exception):
+                await old_client.aclose()
         self._http_tickets.clear()
-        self._live_sessions.clear()
+        self._last_health_ok_mono = 0.0
+        self._last_profiles_refresh_mono = 0.0
+        self._last_served_profiles_sig = None
+        self._consecutive_rpc_timeouts = 0
+        self._ops_steps_cache.clear()
+        self._clear_live_sessions_with_refresh(reason='runtime_reset')
         self._bg_active_sessions.clear()
         self._deferred_terminal_notifications.clear()
         self._deferred_overflow_queues.clear()
@@ -967,26 +1219,27 @@ class StockHermesBackend:
         self._generation += 1
 
     async def _mint_native_http_ticket(self, profile_id: str, *, force_refresh: bool = False) -> str:
-        now = time.monotonic()
-        if not force_refresh:
-            cached = self._http_tickets.get(profile_id)
-            if cached is not None and cached[1] > now:
-                return cached[0]
-        if self._instance_id is None:
-            raise BackendUnavailable('stock Hermes not identified')
-        try:
-            minted = await mint_ticket(
-                self._hermes_home,
-                profile_id=profile_id,
-                instance_id=self._instance_id,
-                purpose='native-http',
-                transport=self._control_transport,
-            )
-        except StockControlError as exc:
-            raise BackendUnavailable('native-http ticket unavailable') from exc
-        ttl = min(20.0, max(5.0, float(minted['expires_in_seconds']) - 8.0))
-        self._http_tickets[profile_id] = (minted['ticket'], now + ttl)
-        return minted['ticket']
+        async with self._ticket_lock:
+            now = time.monotonic()
+            if not force_refresh:
+                cached = self._http_tickets.get(profile_id)
+                if cached is not None and cached[1] > now:
+                    return cached[0]
+            if self._instance_id is None:
+                raise BackendUnavailable('stock Hermes not identified')
+            try:
+                minted = await mint_ticket(
+                    self._hermes_home,
+                    profile_id=profile_id,
+                    instance_id=self._instance_id,
+                    purpose='native-http',
+                    transport=self._control_transport,
+                )
+            except StockControlError as exc:
+                raise BackendUnavailable('native-http ticket unavailable') from exc
+            ttl = min(20.0, max(5.0, float(minted['expires_in_seconds']) - 8.0))
+            self._http_tickets[profile_id] = (minted['ticket'], now + ttl)
+            return minted['ticket']
 
     async def _native_http(
         self,
@@ -1000,13 +1253,22 @@ class StockHermesBackend:
         if not self._api_origin:
             raise BackendUnavailable('stock Hermes origin unavailable')
         url = self._api_origin + path
-        client = self._get_http_client()
         for attempt in range(2):
+            client = self._get_http_client()
             ticket = await self._mint_native_http_ticket(profile_id, force_refresh=attempt > 0)
             # Never send an Origin header on native-http requests.
             headers = {'X-Hermes-Gateway-Ticket': ticket}
             try:
                 resp = await client.request(method, url, params=params, json=json_body, headers=headers)
+            except (httpx.RemoteProtocolError, httpx.ReadError) as exc:
+                if method.upper() == 'GET' and attempt == 0:
+                    stale = self._http_client
+                    self._http_client = None
+                    if stale is not None:
+                        with contextlib.suppress(Exception):
+                            await stale.aclose()
+                    continue
+                raise BackendUnavailable('stock Hermes HTTP unavailable') from exc
             except httpx.HTTPError as exc:
                 raise BackendUnavailable('stock Hermes HTTP unavailable') from exc
             if resp.status_code in (401, 403) and attempt == 0:
@@ -1080,6 +1342,12 @@ class StockHermesBackend:
         for stale_ref in list(self._profile_session_roots):
             if stale_ref not in active_refs:
                 self._profile_session_roots.pop(stale_ref, None)
+        for stale_ref in list(self._project_catalog):
+            if stale_ref not in active_refs:
+                self._project_catalog.pop(stale_ref, None)
+        for stale_ref in list(self._project_paths_by_profile):
+            if stale_ref not in active_refs:
+                self._project_paths_by_profile.pop(stale_ref, None)
         new_media_roots: dict[str, list[Path]] = {}
         for entry in new_profiles.values():
             home_path = Path(entry.home)
@@ -1095,14 +1363,18 @@ class StockHermesBackend:
             if discover_projects:
                 await self._read_session_projects(entry)
         self._profile_media_roots = new_media_roots
+        media_snapshot = {pref: list(roots) for pref, roots in self._profile_media_roots.items()}
         media_cb = self.on_profile_media_roots_synced
-        if callable(media_cb):
+        if callable(media_cb) and media_snapshot != self._last_media_roots_synced:
+            self._last_media_roots_synced = media_snapshot
             with contextlib.suppress(Exception):
-                media_cb({pref: list(roots) for pref, roots in self._profile_media_roots.items()})
+                media_cb(media_snapshot)
+        ws_snapshot = {pref: sorted(roots) for pref, roots in self._profile_workspace_roots.items()}
         sync_cb = self.on_profile_workspace_roots_synced
-        if callable(sync_cb):
+        if callable(sync_cb) and ws_snapshot != self._last_ws_roots_synced:
+            self._last_ws_roots_synced = ws_snapshot
             with contextlib.suppress(Exception):
-                sync_cb({pref: list(roots) for pref, roots in self._profile_workspace_roots.items()})
+                sync_cb(ws_snapshot)
 
     async def _open_ws(self) -> None:
         import websockets
@@ -1133,12 +1405,41 @@ class StockHermesBackend:
                 proxy=None,
                 open_timeout=5.0,
                 close_timeout=2.0,
+                ping_interval=10.0,
+                ping_timeout=10.0,
+                compression=None,
                 max_size=8 * 1024 * 1024,
             )
         except Exception as exc:
             raise BackendUnavailable('stock Hermes WebSocket connect failed') from exc
         self._ws = ws
+        self._ws_stale = False
         self._ws_reader = asyncio.create_task(self._ws_reader_loop(ws))
+        # Negotiate explicit-attachment client semantics on Stock Hermes 1.0.6+ so leftover
+        # images from a failed image.attach_bytes never silently attach to future prompts (N3).
+        with contextlib.suppress(Exception):
+            await self._ws_rpc_on_socket(ws, 'runtime.describe', {}, timeout=3.0)
+
+    async def _ws_rpc_on_socket(
+        self, ws: Any, method: str, params: dict[str, Any], *, timeout: float = 3.0,
+    ) -> Any:
+        """Send one JSON-RPC call directly on an already-open WS without re-entering ensure_connected (N3)."""
+        self._ws_next_id += 1
+        req_id = self._ws_next_id
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Any] = loop.create_future()
+        self._ws_pending[req_id] = fut
+        frame = json.dumps(
+            {'jsonrpc': '2.0', 'id': req_id, 'method': method, 'params': params},
+            separators=(',', ':'),
+            ensure_ascii=False,
+        )
+        try:
+            async with asyncio.timeout(timeout):
+                await ws.send(frame)
+                return await fut
+        finally:
+            self._ws_pending.pop(req_id, None)
 
     async def _ws_reader_loop(self, ws: Any) -> None:
         try:
@@ -1172,8 +1473,10 @@ class StockHermesBackend:
         finally:
             if self._ws is ws:
                 self._ws = None
+                self._last_health_ok_mono = 0.0
                 pending = list(self._ws_pending.values())
                 self._ws_pending.clear()
+                self._clear_live_sessions_with_refresh(reason='ws_disconnect')
                 for fut in pending:
                     if not fut.done():
                         fut.set_exception(BackendUnavailable('stock Hermes WebSocket closed'))
@@ -1255,10 +1558,15 @@ class StockHermesBackend:
         if not same_epoch or new_turn:
             state.last_sequence = None
             if not same_epoch or state.execution_generation is not None:
+                state.cancel_pending_ops_timer()
+                state.ops_pending_emit = False
+                state.ops_last_emit_mono = 0.0
+                state.list_ops_last_emit_mono = 0.0
                 state.pending.clear()
                 state.active_tool = None
                 state.stage = None
                 state.streaming_text = ''
+                state.operations.clear()
             if not same_epoch:
                 state.execution_generation = None
         elif sequence is not None and state.last_sequence is not None:
@@ -1281,20 +1589,82 @@ class StockHermesBackend:
             state.replay_epoch = payload['replay_epoch']
 
         if ev_type == 'tool.start':
+            self._flush_pending_delta(pname, sid, state)
             tool_name = payload.get('tool_name') or payload.get('name') or payload.get('tool')
+            clean_tool = str(tool_name).strip()[:80] if tool_name else 'tool'
             state.execution_state = 'running'
             state.stage = 'tool'
-            state.active_tool = str(tool_name).strip()[:80] if tool_name else 'tool'
-        elif ev_type == 'tool.complete':
+            state.active_tool = clean_tool
+            op_id = str(payload.get('tool_call_id') or payload.get('call_id') or payload.get('id') or f'op-{len(state.operations) + 1}')[:80]
+            op_entry: dict[str, Any] = {
+                'id': op_id,
+                'name': clean_tool,
+                'status': 'running',
+                'started_at': time.time(),
+            }
+            args_summary = _summarize_tool_args(payload)
+            if args_summary:
+                op_entry['args_summary'] = args_summary
+            if len(state.operations) < _MAX_LIVE_OPERATIONS:
+                state.operations.append(op_entry)
+            self._emit_chat_ops_throttled(pname, sid, state, force=(len(state.operations) == 1))
+            self._emit_list_update_for_ops_throttled(pname, sid, state)
+            self._notify_activity_changed()
+        elif ev_type in ('tool.complete', 'tool.error'):
+            failed = ev_type == 'tool.error' or payload.get('success') is False or bool(payload.get('error'))
+            op_status = 'failed' if failed else 'completed'
+            op_id = payload.get('tool_call_id') or payload.get('call_id') or payload.get('id')
+            tool_name = payload.get('tool_name') or payload.get('name') or payload.get('tool')
+            res_preview = _summarize_tool_result(payload)
+            matched = None
+            for op in reversed(state.operations):
+                if op.get('status') == 'running' and (
+                    (op_id and op.get('id') == str(op_id))
+                    or (not op_id and (not tool_name or op.get('name') == str(tool_name).strip()[:80]))
+                ):
+                    matched = op
+                    break
+            if matched is not None:
+                matched['status'] = op_status
+                matched['finished_at'] = time.time()
+                if res_preview:
+                    matched['result_preview'] = res_preview
+            elif len(state.operations) < _MAX_LIVE_OPERATIONS:
+                clean_tool = str(tool_name).strip()[:80] if tool_name else (state.active_tool or 'tool')
+                op_entry = {
+                    'id': str(op_id or f'op-{len(state.operations) + 1}')[:80],
+                    'name': clean_tool,
+                    'status': op_status,
+                    'finished_at': time.time(),
+                }
+                if res_preview:
+                    op_entry['result_preview'] = res_preview
+                state.operations.append(op_entry)
             state.active_tool = None
             state.stage = 'thinking'
+            self._emit_chat_ops_throttled(pname, sid, state, force=False)
+            self._emit_list_update_for_ops_throttled(pname, sid, state)
         elif ev_type in ('turn.start', 'message.start'):
             was_idle = state.execution_state != 'running'
             state.execution_state = 'running'
             state.stage = 'thinking'
             if ev_type == 'turn.start' or was_idle:
+                state.cancel_pending_delta_timer()
+                state.cancel_pending_ops_timer()
                 state.streaming_text = ''
+                state.delta_pending = ''
+                state.delta_pending_offset = 0
+                state.delta_last_flush_mono = 0.0
+                state.ops_pending_emit = False
+                state.ops_last_emit_mono = 0.0
+                state.list_ops_last_emit_mono = 0.0
+                state.operations.clear()
+            self._emit_live_stream(pname, sid, 'list_update', state)
+            if was_idle:
+                self._notify_activity_changed()
         elif ev_type in ('message.delta', 'text.delta', 'assistant.delta'):
+            if state.ops_pending_emit:
+                self._flush_pending_ops(pname, sid, state)
             state.execution_state = 'running'
             state.stage = 'streaming'
             delta = payload.get('text')
@@ -1304,17 +1674,38 @@ class StockHermesBackend:
                 delta = payload.get('content')
             if isinstance(delta, str) and delta and len(state.streaming_text) < _MAX_STREAMING_CHARS:
                 remaining = _MAX_STREAMING_CHARS - len(state.streaming_text)
-                state.streaming_text += delta[:remaining]
+                chunk = delta[:remaining]
+                prev_utf16_len = _utf16_len(state.streaming_text)
+                state.streaming_text += chunk
+                if not state.delta_pending:
+                    state.delta_pending_offset = prev_utf16_len
+                state.delta_pending += chunk
+                self._schedule_or_flush_delta(pname, sid, state)
         elif ev_type in ('reasoning.delta', 'thinking.delta'):
             state.execution_state = 'running'
             if state.stage != 'streaming':
                 state.stage = 'thinking'
         elif ev_type in ('turn.complete', 'message.complete', 'session.idle'):
             was_running = state.execution_state == 'running'
+            if state.ops_pending_emit:
+                self._flush_pending_ops(pname, sid, state)
+            state.cancel_pending_ops_timer()
+            self._flush_pending_delta(pname, sid, state)
+            state.cancel_pending_delta_timer()
             state.execution_state = 'idle'
             state.active_tool = None
             state.stage = None
             state.streaming_text = ''
+            state.delta_pending = ''
+            state.delta_pending_offset = 0
+            state.delta_last_flush_mono = 0.0
+            state.ops_pending_emit = False
+            state.ops_last_emit_mono = 0.0
+            state.list_ops_last_emit_mono = 0.0
+            self._emit_live_stream(pname, sid, 'chat_refresh', state, reason='turn_complete')
+            self._emit_live_stream(pname, sid, 'list_update', state)
+            if was_running:
+                self._notify_activity_changed()
             if was_running and ev_type in ('turn.complete', 'message.complete'):
                 self._emit_or_defer_terminal_notification(
                     pname,
@@ -1324,10 +1715,25 @@ class StockHermesBackend:
                 )
         elif ev_type in ('turn.error', 'turn.failed', 'turn.cancelled', 'session.error'):
             was_running = state.execution_state == 'running'
+            if state.ops_pending_emit:
+                self._flush_pending_ops(pname, sid, state)
+            state.cancel_pending_ops_timer()
+            self._flush_pending_delta(pname, sid, state)
+            state.cancel_pending_delta_timer()
             state.execution_state = 'idle'
             state.active_tool = None
             state.stage = None
             state.streaming_text = ''
+            state.delta_pending = ''
+            state.delta_pending_offset = 0
+            state.delta_last_flush_mono = 0.0
+            state.ops_pending_emit = False
+            state.ops_last_emit_mono = 0.0
+            state.list_ops_last_emit_mono = 0.0
+            self._emit_live_stream(pname, sid, 'chat_refresh', state, reason='turn_error')
+            self._emit_live_stream(pname, sid, 'list_update', state)
+            if was_running:
+                self._notify_activity_changed()
             if was_running:
                 self._emit_or_defer_terminal_notification(
                     pname,
@@ -1343,6 +1749,9 @@ class StockHermesBackend:
                 if item['execution_generation'] is not None:
                     state.pending[item['prompt_id']] = item
                     self._emit_live_notification(pname, sid, 'approval', item)
+                    self._emit_live_stream(pname, sid, 'chat_refresh', state, reason='approval')
+                    self._emit_live_stream(pname, sid, 'list_update', state)
+                    self._notify_activity_changed()
         elif ev_type == 'clarify.request':
             item = _normalize_pending_item(payload, default_kind='clarify')
             if item is not None:
@@ -1351,16 +1760,272 @@ class StockHermesBackend:
                 if item['execution_generation'] is not None:
                     state.pending[item['prompt_id']] = item
                     self._emit_live_notification(pname, sid, 'clarify', item)
+                    self._emit_live_stream(pname, sid, 'chat_refresh', state, reason='clarify')
+                    self._emit_live_stream(pname, sid, 'list_update', state)
+                    self._notify_activity_changed()
         elif ev_type in ('approval.settled', 'clarify.settled', 'approval.cancelled', 'request.cancel'):
             pid = payload.get('prompt_id') or payload.get('id')
             if isinstance(pid, str):
                 state.pending.pop(pid, None)
+            self._emit_live_stream(pname, sid, 'chat_refresh', state, reason='settled')
+            self._emit_live_stream(pname, sid, 'list_update', state)
+            self._notify_activity_changed()
         elif ev_type == 'session.title':
             new_title = payload.get('title')
             if isinstance(new_title, str) and new_title.strip():
                 self._session_titles[(pname, sid)] = new_title.strip()[:80]
+                self._emit_live_stream(pname, sid, 'list_update', state)
         elif ev_type == 'session.reclaimed':
             state.attached = False
+
+    def _notify_activity_changed(self) -> None:
+        cb = self.on_activity_changed
+        if callable(cb):
+            with contextlib.suppress(Exception):
+                cb()
+
+    def _flush_pending_delta(self, profile_name: str, session_id: str, state: _LiveSessionState) -> None:
+        state.cancel_pending_delta_timer()
+        if self._live_sessions.get((profile_name, session_id)) is not state:
+            return
+        if not state.delta_pending:
+            return
+        chunk = state.delta_pending
+        offset = state.delta_pending_offset
+        state.delta_pending = ''
+        state.delta_last_flush_mono = time.monotonic()
+        self._emit_live_stream(
+            profile_name,
+            session_id,
+            'chat_delta',
+            state,
+            delta_chunk=chunk,
+            delta_offset=offset,
+        )
+
+    def _schedule_or_flush_delta(self, profile_name: str, session_id: str, state: _LiveSessionState) -> None:
+        now = time.monotonic()
+        elapsed = now - state.delta_last_flush_mono
+        if elapsed >= 0.15 or len(state.delta_pending) >= 512:
+            self._flush_pending_delta(profile_name, session_id, state)
+            return
+        if state.delta_flush_handle is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay_s = max(0.01, 0.15 - elapsed)
+        state.delta_flush_handle = loop.call_later(
+            delay_s,
+            self._flush_pending_delta,
+            profile_name,
+            session_id,
+            state,
+        )
+
+    def _flush_pending_ops(self, profile_name: str, session_id: str, state: _LiveSessionState) -> None:
+        state.cancel_pending_ops_timer()
+        if self._live_sessions.get((profile_name, session_id)) is not state:
+            return
+        if not state.ops_pending_emit:
+            return
+        state.ops_pending_emit = False
+        state.ops_last_emit_mono = time.monotonic()
+        self._emit_live_stream(profile_name, session_id, 'chat_ops', state)
+
+    def _emit_chat_ops_throttled(
+        self,
+        profile_name: str,
+        session_id: str,
+        state: _LiveSessionState,
+        *,
+        force: bool = False,
+    ) -> None:
+        now = time.monotonic()
+        elapsed = now - state.ops_last_emit_mono
+        if force or state.ops_last_emit_mono == 0.0 or elapsed >= _LIVE_OPS_EMIT_INTERVAL_S:
+            state.cancel_pending_ops_timer()
+            state.ops_pending_emit = False
+            state.ops_last_emit_mono = now
+            self._emit_live_stream(profile_name, session_id, 'chat_ops', state)
+            return
+        state.ops_pending_emit = True
+        if state.ops_flush_handle is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay_s = max(0.02, _LIVE_OPS_EMIT_INTERVAL_S - elapsed)
+        state.ops_flush_handle = loop.call_later(
+            delay_s,
+            self._flush_pending_ops,
+            profile_name,
+            session_id,
+            state,
+        )
+
+    def _emit_list_update_for_ops_throttled(
+        self,
+        profile_name: str,
+        session_id: str,
+        state: _LiveSessionState,
+    ) -> None:
+        now = time.monotonic()
+        if state.list_ops_last_emit_mono == 0.0 or (now - state.list_ops_last_emit_mono) >= _LIVE_LIST_OPS_EMIT_INTERVAL_S:
+            state.list_ops_last_emit_mono = now
+            self._emit_live_stream(profile_name, session_id, 'list_update', state)
+
+    def get_live_session_snapshot(self, profile_ref: str, session_id: str) -> list[dict[str, Any]]:
+        """Return full live snapshot (streaming text + operations) on subscribe or gap resync (H4)."""
+        entry = self._profiles.get(profile_ref)
+        if entry is None:
+            return []
+        state = self._live_sessions.get((entry.name, session_id))
+        if state is None:
+            return []
+        events: list[dict[str, Any]] = []
+        if state.streaming_text:
+            events.append({
+                'type': 'chat_delta',
+                'profile_ref': entry.ref,
+                'session_id': session_id,
+                'execution_generation': state.execution_generation,
+                'stage': state.stage,
+                'full': True,
+                'offset': 0,
+                'streaming_text': state.streaming_text,
+                'total_length': _utf16_len(state.streaming_text),
+            })
+        if state.operations:
+            events.append({
+                'type': 'chat_ops',
+                'profile_ref': entry.ref,
+                'session_id': session_id,
+                'execution_generation': state.execution_generation,
+                'execution_state': state.execution_state,
+                'active_tool': state.active_tool,
+                'stage': state.stage,
+                'operations': _serialize_live_operations(state.operations),
+            })
+        return events
+
+    def _emit_live_stream(
+        self,
+        profile_name: str,
+        session_id: str,
+        event_type: str,
+        state: _LiveSessionState,
+        *,
+        reason: str | None = None,
+        delta_chunk: str | None = None,
+        delta_offset: int | None = None,
+    ) -> None:
+        cb = self.on_live_stream_event
+        if not callable(cb):
+            return
+        entry = self._profiles_by_name.get(profile_name)
+        if entry is None:
+            return
+        pending_vals = list(state.pending.values())
+        pending_approvals = sum(1 for p in pending_vals if p.get('kind') in ('approval', 'tool_approval'))
+        pending_clarifies = sum(1 for p in pending_vals if p.get('kind') == 'clarify')
+        if event_type == 'chat_delta':
+            ev: dict[str, Any] = {
+                'type': 'chat_delta',
+                'profile_ref': entry.ref,
+                'session_id': session_id,
+                'execution_generation': state.execution_generation,
+                'stage': state.stage,
+                'offset': delta_offset if delta_offset is not None else 0,
+                'delta': delta_chunk if delta_chunk is not None else '',
+                'total_length': _utf16_len(state.streaming_text),
+            }
+        elif event_type == 'chat_ops':
+            ev = {
+                'type': 'chat_ops',
+                'profile_ref': entry.ref,
+                'session_id': session_id,
+                'execution_generation': state.execution_generation,
+                'execution_state': state.execution_state,
+                'active_tool': state.active_tool,
+                'stage': state.stage,
+                'operations': _serialize_live_operations(state.operations),
+            }
+        elif event_type == 'chat_refresh':
+            ev = {
+                'type': 'chat_refresh',
+                'profile_ref': entry.ref,
+                'session_id': session_id,
+                'execution_generation': state.execution_generation,
+                'execution_state': state.execution_state,
+                'reason': reason or 'update',
+            }
+        else:
+            ev = {
+                'type': 'list_update',
+                'profile_ref': entry.ref,
+                'session_id': session_id,
+                'state': state.execution_state,
+                'active_tool': state.active_tool,
+                'needs_input': (pending_approvals + pending_clarifies) > 0,
+                'pending_approvals': pending_approvals,
+                'pending_clarifies': pending_clarifies,
+                'title': self._session_titles.get((entry.name, session_id)),
+            }
+        with contextlib.suppress(Exception):
+            cb(ev)
+
+    def list_active_sessions_snapshot(self) -> list[dict[str, Any]]:
+        """Return currently running or waiting sessions across profiles (no message content)."""
+        items: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        candidates: list[tuple[str, str, str]] = list(self._bg_active_sessions)
+        for (pname, sid), live in list(self._live_sessions.items()):
+            entry = self._profiles_by_name.get(pname)
+            if entry is None:
+                continue
+            if live.execution_state == 'running' or bool(live.pending):
+                candidates.append((entry.ref, entry.name, sid))
+        for pref, pname, sid in candidates:
+            if (pref, sid) in seen:
+                continue
+            entry = self._profiles.get(pref)
+            if entry is None:
+                continue
+            live = self._live_sessions.get((pname, sid))
+            pending_vals = list(live.pending.values()) if live is not None else []
+            pending_approvals = sum(1 for p in pending_vals if p.get('kind') in ('approval', 'tool_approval'))
+            pending_clarifies = sum(1 for p in pending_vals if p.get('kind') == 'clarify')
+            needs_input = (pending_approvals + pending_clarifies) > 0
+            is_running = (live.execution_state == 'running') if live is not None else ((pref, pname, sid) in self._bg_active_sessions)
+            if not is_running and not needs_input:
+                continue
+            seen.add((pref, sid))
+            meta = self._session_meta.get((pname, sid), {})
+            state_str = (
+                'waiting_approval' if pending_approvals > 0
+                else 'waiting_clarify' if pending_clarifies > 0
+                else 'running'
+            )
+            items.append({
+                'profile_ref': pref,
+                'profile_name': entry.name,
+                'profile_label': entry.label,
+                'session_id': sid,
+                'chat_title': self._session_titles.get((pname, sid)),
+                'state': state_str,
+                'active_tool': live.active_tool if live is not None else None,
+                'needs_input': needs_input,
+                'pending_count': pending_approvals + pending_clarifies,
+                'project_id': meta.get('project_id'),
+                'project_name': meta.get('project_name'),
+                'pinned': bool(meta.get('pinned', False)),
+                'last_active': meta.get('last_active'),
+                'metadata_unknown': bool(meta.get('metadata_unknown', False)),
+            })
+        return items
 
     def _emit_live_notification(
         self,
@@ -1485,6 +2150,10 @@ class StockHermesBackend:
             ):
                 self._deferred_terminal_notifications.pop(key, None)
                 flushed += 1
+            elif misses + 1 >= 30:
+                self._deferred_terminal_notifications.pop(key, None)
+            else:
+                self._deferred_terminal_notifications[key] = (pname, sid, kind, item, pref, inst_id, auth_epoch, misses + 1)
         for okey, q in list(self._deferred_overflow_queues.items()):
             remaining = deque(maxlen=64)
             while q:
@@ -1595,7 +2264,7 @@ class StockHermesBackend:
                 active_sids = {sid for sid, _ in parsed_active}
                 refreshed_sids: set[str] = set()
                 project_map = await self._read_session_projects(entry)
-                for page_offset in range(0, 2000, 100):
+                for page_offset in range(0, 500, 100):
                     try:
                         sdata = await self._native_http(
                             entry.profile_id,
@@ -1690,15 +2359,32 @@ class StockHermesBackend:
         self._bg_active_sessions = currently_active
         return tracked_count
 
-    async def ensure_connected(self) -> None:
+    async def ensure_connected(self, *, force: bool = False) -> None:
         if self._closed:
             raise BackendUnavailable('stock Hermes backend closed')
+        now_fast = time.monotonic()
+        if (
+            not force
+            and self.connected
+            and self._profiles
+            and (now_fast - self._last_health_ok_mono) < 2.5
+        ):
+            return
         async with self._connect_lock:
             if self._closed:
                 raise BackendUnavailable('stock Hermes backend closed')
+            now_locked = time.monotonic()
+            if (
+                not force
+                and self.connected
+                and self._profiles
+                and (now_locked - self._last_health_ok_mono) < 2.5
+            ):
+                return
             try:
                 ident = await identify_gateway(self._hermes_home, transport=self._control_transport)
             except StockControlError as exc:
+                self._last_health_ok_mono = 0.0
                 await self._drop_ws()
                 raise BackendUnavailable('stock Hermes gateway unreachable') from exc
 
@@ -1709,6 +2395,7 @@ class StockHermesBackend:
                     or not ident_home.strip()
                     or os.path.normcase(canonical_hermes_home(ident_home)) != os.path.normcase(self._hermes_home)
                 ):
+                    self._last_health_ok_mono = 0.0
                     await self._drop_ws()
                     raise BackendUnavailable('stock Hermes home mismatch')
             else:
@@ -1719,6 +2406,7 @@ class StockHermesBackend:
                     for p in (ident.get('served_profiles') or [])
                 )
                 if not served_ok:
+                    self._last_health_ok_mono = 0.0
                     await self._drop_ws()
                     raise BackendUnavailable('stock Hermes home unconfirmed')
 
@@ -1733,15 +2421,30 @@ class StockHermesBackend:
                 self._authority_epoch = ident['authority_epoch']
                 self._api_origin = ident['api_origin']
 
-            # Do not serialize every profile's project I/O under the connection lock.
-            await self._refresh_profiles(ident['served_profiles'], discover_projects=False)
+            served_list = ident['served_profiles']
+            served_sig = tuple(
+                (str(p.get('profile_id', '')), str(p.get('home', '')), str(p.get('name', '')))
+                for p in (served_list or [])
+                if isinstance(p, dict)
+            )
+            if (
+                changed
+                or not self._profiles
+                or served_sig != self._last_served_profiles_sig
+                or (now_locked - self._last_profiles_refresh_mono) >= 30.0
+            ):
+                # Do not serialize every profile's project I/O under the connection lock.
+                await self._refresh_profiles(served_list, discover_projects=False)
+                self._last_served_profiles_sig = served_sig
+                self._last_profiles_refresh_mono = time.monotonic()
 
-            if self._ws is None or self._ws_reader is None or self._ws_reader.done():
+            if self._ws is None or self._ws_stale or self._ws_reader is None or self._ws_reader.done():
                 await self._drop_ws()
                 await self._open_ws()
                 if not changed:
-                    self._live_sessions.clear()
+                    self._clear_live_sessions_with_refresh(reason='ws_reconnect')
                     self._generation += 1
+            self._last_health_ok_mono = time.monotonic()
 
     async def _ws_rpc(
         self, method: str, params: dict[str, Any], *, timeout: float = 20.0,
@@ -1768,16 +2471,32 @@ class StockHermesBackend:
                 if dispatch_state is not None:
                     dispatch_state['dispatched'] = True
                 await ws.send(frame)
-                return await fut
+                result = await fut
+                self._consecutive_rpc_timeouts = 0
+                return result
         except TimeoutError as exc:
+            self._consecutive_rpc_timeouts += 1
+            if self._consecutive_rpc_timeouts >= 2 and timeout <= 15.0:
+                self._consecutive_rpc_timeouts = 0
+                self._last_health_ok_mono = 0.0
+                self._ws_stale = True
+                if self._ws_reader is not None:
+                    with contextlib.suppress(Exception):
+                        await self._drop_ws()
             raise BackendUnavailable('stock Hermes RPC timed out') from exc
         except _RpcError:
+            self._consecutive_rpc_timeouts = 0
             raise
         except asyncio.CancelledError:
             if not fut.done():
                 fut.cancel()
             raise
         except Exception as exc:
+            self._last_health_ok_mono = 0.0
+            self._ws_stale = True
+            if self._ws_reader is not None:
+                with contextlib.suppress(Exception):
+                    await self._drop_ws()
             raise BackendUnavailable('stock Hermes RPC transport error') from exc
         finally:
             self._ws_pending.pop(req_id, None)
@@ -1919,7 +2638,7 @@ class StockHermesBackend:
 
     async def capabilities(self) -> dict[str, Any]:
         try:
-            await self.ensure_connected()
+            await self.ensure_connected(force=True)
         except BackendUnavailable:
             return {
                 'configured': self.configured,
@@ -1955,7 +2674,7 @@ class StockHermesBackend:
             'mobile_cancel_available': self._allow_mutations,
             'image_attachments': images,
             'attachments': images,
-            'max_image_attachments': 1 if images else 0,
+            'max_image_attachments': 5 if images else 0,
             'supported_attachment_mime_types': list(_IMAGE_MIMES) if images else [],
             'max_image_attachment_bytes': _MAX_IMAGE_BYTES if images else 0,
         }
@@ -1992,6 +2711,7 @@ class StockHermesBackend:
                     session_id=params['session_id'],
                     limit=params['limit'],
                     cursor=params.get('cursor'),
+                    compact_ops=bool(params.get('compact_ops', False)),
                 )
                 authorize()
                 return result
@@ -2069,9 +2789,87 @@ class StockHermesBackend:
             if self._closed or self._generation != generation or self._profiles.get(entry.ref) != entry:
                 return {}
             self._profile_project_roots[entry.ref] = set(_extract_project_roots(tree))
+            catalog, paths_by_id = _extract_project_catalog(tree)
+            self._project_catalog[entry.ref] = catalog
+            self._project_paths_by_profile[entry.ref] = paths_by_id
             self._merge_profile_workspace_roots(entry.ref)
             return _extract_project_map(tree)
         return {}
+
+    async def list_projects_local_profile(
+        self,
+        profile_ref: str,
+        *,
+        authorize: Callable[[], None],
+    ) -> dict[str, Any]:
+        if not lp.valid_ref(profile_ref):
+            raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REQUEST')
+        authorize()
+        try:
+            await self.ensure_connected()
+            authorize()
+            entry = self._resolve_profile(profile_ref)
+            await self._read_session_projects(entry)
+            authorize()
+            return {
+                'profile_ref': profile_ref,
+                'projects': [dict(item) for item in self._project_catalog.get(entry.ref, [])],
+            }
+        except lp.LocalProfilesError:
+            raise
+        except (BackendUnavailable, TimeoutError, _RpcError):
+            raise lp.LocalProfilesError('LOCAL_PROFILES_TRANSPORT_UNAVAILABLE') from None
+        finally:
+            authorize()
+
+    async def session_files_local_profile(
+        self,
+        profile_ref: str,
+        session_id: str,
+        *,
+        authorize: Callable[[], None],
+    ) -> dict[str, Any]:
+        """Fetch bounded recent raw messages of one session to collect all verifiable result files."""
+        if not lp.valid_ref(profile_ref) or not lp.literal(session_id):
+            raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REQUEST')
+        authorize()
+        try:
+            await self.ensure_connected()
+            authorize()
+            entry = self._resolve_profile(profile_ref)
+            if entry.ref not in self._profile_project_roots:
+                await self._read_session_projects(entry)
+                authorize()
+            encoded_sid = urllib.parse.quote(session_id, safe='')
+            resp = await self._native_http(
+                entry.profile_id,
+                'GET',
+                f'/api/sessions/{encoded_sid}/messages',
+                params={
+                    'profile': entry.name,
+                    'limit': 200,
+                    'offset': 0,
+                    'order': 'latest',
+                    'inline_images': 'false',
+                    'include_compacted': 'true',
+                },
+            )
+            authorize()
+            raw_msgs = resp.get('messages')
+            if not isinstance(raw_msgs, list):
+                raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')
+            projected_rows: list[dict[str, Any]] = []
+            for idx, r in enumerate(raw_msgs):
+                proj = project_display_row(r, fallback_id=f'file-scan-{idx}')
+                if proj is not None:
+                    projected_rows.append(proj)
+            return {'session_id': session_id, 'messages': projected_rows}
+        except lp.LocalProfilesError:
+            raise
+        except (BackendUnavailable, TimeoutError, _RpcError):
+            raise lp.LocalProfilesError('LOCAL_PROFILES_TRANSPORT_UNAVAILABLE') from None
+        finally:
+            authorize()
 
     def _record_session_metadata(
         self, profile: str, sid: str, row: dict[str, Any], projects: dict[str, tuple[str, str]],
@@ -2319,6 +3117,246 @@ class StockHermesBackend:
         finally:
             authorize()
 
+    @staticmethod
+    def _dedupe_prepend_raw_batch(
+        older_batch: list[dict[str, Any]],
+        acc_raw: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Prepend older_batch to acc_raw while dropping overlapping seam rows caused by live appends."""
+        if not older_batch:
+            return acc_raw
+        if not acc_raw:
+            return list(older_batch)
+        existing_head_ids: set[str] = set()
+        for row in acc_raw[:min(len(acc_raw), 64)]:
+            rid = _raw_row_id(row)
+            if rid is not None:
+                existing_head_ids.add(str(rid))
+        if not existing_head_ids:
+            return older_batch + acc_raw
+        trimmed = list(older_batch)
+        while trimmed:
+            rid = _raw_row_id(trimmed[-1])
+            if rid is not None and str(rid) in existing_head_ids:
+                trimmed.pop()
+            else:
+                break
+        return trimmed + acc_raw
+
+    @staticmethod
+    def _count_compacted_groups_fast(raw_rows: list[dict[str, Any]]) -> tuple[int, bool]:
+        """Fast O(N) count of compacted display items without running secret-redaction regexes.
+
+        Returns ``(item_count, oldest_item_is_operation_group)``.
+        """
+        count = 0
+        in_op_run = False
+        first_is_op: bool | None = None
+        for row in raw_rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get('display_kind') == 'hidden' or row.get('model_only') is True or row.get('hidden') is True:
+                continue
+            raw_dm = row.get('display_metadata')
+            if isinstance(raw_dm, dict) and (raw_dm.get('hidden') is True or raw_dm.get('model_only') is True):
+                continue
+            role = row.get('role')
+            if role not in ('user', 'assistant', 'system', 'tool'):
+                continue
+            is_op = role == 'tool'
+            if not is_op and role == 'assistant' and row.get('tool_calls'):
+                txt = row.get('display_content') if isinstance(row.get('display_content'), str) else row.get('content')
+                has_text = isinstance(txt, str) and bool(txt.strip())
+                has_media = isinstance(raw_dm, dict) and bool(raw_dm.get('reply_media'))
+                if not has_text and not has_media:
+                    is_op = True
+            if is_op:
+                if not in_op_run:
+                    count += 1
+                    if first_is_op is None:
+                        first_is_op = True
+                    in_op_run = True
+            else:
+                in_op_run = False
+                count += 1
+                if first_is_op is None:
+                    first_is_op = False
+        return count, bool(first_is_op)
+
+    async def operations_local_profile(
+        self,
+        profile_ref: str,
+        session_id: str,
+        *,
+        from_row_id: str,
+        to_row_id: str,
+        offset: int = 0,
+        limit: int = 30,
+        authorize: Callable[[], None],
+    ) -> dict[str, Any]:
+        if (
+            not lp.valid_ref(profile_ref)
+            or not lp.literal(session_id)
+            or not isinstance(from_row_id, str) or not from_row_id.strip() or len(from_row_id) > 128
+            or not isinstance(to_row_id, str) or not to_row_id.strip() or len(to_row_id) > 128
+            or type(offset) is not int or not 0 <= offset <= 5000
+            or type(limit) is not int or not 1 <= limit <= 100
+        ):
+            raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REQUEST')
+        authorize()
+        try:
+            await self.ensure_connected()
+            authorize()
+            entry = self._resolve_profile(profile_ref)
+            cache_key = (profile_ref, session_id, from_row_id, to_row_id)
+            now_mono = time.monotonic()
+            cached_entry = self._ops_steps_cache.get(cache_key)
+            if cached_entry is not None and (now_mono - cached_entry[0]) <= 60.0:
+                all_steps = cached_entry[1]
+                total = len(all_steps)
+                return {
+                    'session_id': session_id,
+                    'from_row_id': from_row_id,
+                    'to_row_id': to_row_id,
+                    'total': total,
+                    'offset': offset,
+                    'limit': limit,
+                    'has_more': (offset + limit) < total,
+                    'operations': all_steps[offset:offset + limit],
+                }
+
+            encoded_sid = urllib.parse.quote(session_id, safe='')
+            batch_limit = 500
+            max_batches = 24
+            scan_offset = 0
+            acc_raw: list[dict[str, Any]] = []
+            found_from = False
+            found_to = False
+            from_idx_in_batch = -1
+            for _batch in range(max_batches):
+                authorize()
+                resp = await self._native_http(
+                    entry.profile_id,
+                    'GET',
+                    f'/api/sessions/{encoded_sid}/messages',
+                    params={
+                        'profile': entry.name,
+                        'limit': batch_limit,
+                        'offset': scan_offset,
+                        'order': 'latest',
+                        'inline_images': 'false',
+                        'include_compacted': 'true',
+                    },
+                )
+                authorize()
+                batch_msgs = resp.get('messages')
+                if not isinstance(batch_msgs, list):
+                    raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')
+                scan_offset += len(batch_msgs)
+
+                # Scan only this batch O(len(batch)) and discard newer rows once to_row_id is located.
+                to_idx_in_batch = -1
+                from_idx_in_batch = -1
+                for idx, row in enumerate(batch_msgs):
+                    rid = _raw_row_id(row)
+                    if rid is None:
+                        continue
+                    rid_s = str(rid)
+                    if rid_s == to_row_id:
+                        to_idx_in_batch = idx
+                    if rid_s == from_row_id and from_idx_in_batch < 0:
+                        from_idx_in_batch = idx
+
+                if not found_to:
+                    if to_idx_in_batch >= 0:
+                        found_to = True
+                        acc_raw = list(batch_msgs[:to_idx_in_batch + 1])
+                        if from_idx_in_batch >= 0 and from_idx_in_batch <= to_idx_in_batch:
+                            found_from = True
+                    # If neither from nor to is in this batch, discard it to keep RAM tiny!
+                else:
+                    acc_raw = self._dedupe_prepend_raw_batch(batch_msgs, acc_raw)
+                    if from_idx_in_batch >= 0:
+                        found_from = True
+
+                if len(batch_msgs) < batch_limit:
+                    break
+                if found_from and found_to:
+                    # Ensure at least 2 preceding rows exist for args_summary resolution if available.
+                    if from_idx_in_batch >= 2:
+                        break
+                    # Otherwise fetch 1 more small batch of 4 rows to capture preceding tool_calls assistant row.
+                    extra = await self._native_http(
+                        entry.profile_id,
+                        'GET',
+                        f'/api/sessions/{encoded_sid}/messages',
+                        params={
+                            'profile': entry.name,
+                            'limit': 4,
+                            'offset': scan_offset,
+                            'order': 'latest',
+                            'inline_images': 'false',
+                            'include_compacted': 'true',
+                        },
+                    )
+                    authorize()
+                    extra_msgs = extra.get('messages')
+                    if isinstance(extra_msgs, list) and extra_msgs:
+                        acc_raw = self._dedupe_prepend_raw_batch(extra_msgs, acc_raw)
+                    break
+
+            if not (found_from and found_to):
+                return {
+                    'session_id': session_id,
+                    'from_row_id': from_row_id,
+                    'to_row_id': to_row_id,
+                    'total': 0,
+                    'offset': offset,
+                    'limit': limit,
+                    'has_more': False,
+                    'not_found': True,
+                    'operations': [],
+                }
+
+            if len(acc_raw) > 100:
+                full_sliced = await asyncio.to_thread(
+                    project_operation_steps_slice,
+                    acc_raw,
+                    from_row_id=from_row_id,
+                    to_row_id=to_row_id,
+                    offset=0,
+                    limit=5100,
+                )
+            else:
+                full_sliced = project_operation_steps_slice(
+                    acc_raw,
+                    from_row_id=from_row_id,
+                    to_row_id=to_row_id,
+                    offset=0,
+                    limit=5100,
+                )
+            all_steps = full_sliced['operations']
+            if len(self._ops_steps_cache) >= 16:
+                self._ops_steps_cache.pop(next(iter(self._ops_steps_cache)), None)
+            self._ops_steps_cache[cache_key] = (time.monotonic(), all_steps)
+            total = len(all_steps)
+            return {
+                'session_id': session_id,
+                'from_row_id': from_row_id,
+                'to_row_id': to_row_id,
+                'total': total,
+                'offset': offset,
+                'limit': limit,
+                'has_more': (offset + limit) < total,
+                'operations': all_steps[offset:offset + limit],
+            }
+        except lp.LocalProfilesError:
+            raise
+        except (BackendUnavailable, TimeoutError, _RpcError):
+            raise lp.LocalProfilesError('LOCAL_PROFILES_TRANSPORT_UNAVAILABLE') from None
+        finally:
+            authorize()
+
     async def _read_view(
         self,
         entry: _ProfileEntry,
@@ -2326,6 +3364,7 @@ class StockHermesBackend:
         session_id: str,
         limit: int,
         cursor: str | None,
+        compact_ops: bool = False,
     ) -> dict[str, Any]:
         assert self._instance_id is not None and self._authority_epoch is not None
         owner = {
@@ -2336,6 +3375,8 @@ class StockHermesBackend:
         raw_offset = 0
         latest_raw_row: dict[str, Any] | None = None
         encoded_sid = urllib.parse.quote(session_id, safe='')
+        decoded: dict[str, Any] | None = None
+        frozen_head_fingerprint: str | None = None
 
         if cursor is not None:
             decoded = decode_cursor(
@@ -2346,80 +3387,135 @@ class StockHermesBackend:
             )
             raw_offset = decoded['off']
 
-        fetch_limit = min(500, limit * 4 + 16)
+        anchor_id = decoded.get('aid') if (compact_ops and isinstance(decoded, dict)) else None
+        fetch_limit = 500 if compact_ops else min(500, limit * 6 + 32)
         max_hidden_skip_batches = 8
         scan_offset = raw_offset
         acc_raw: list[dict[str, Any]] = []
-        projected_count = 0
         last_batch_len = 0
-        for _batch in range(max_hidden_skip_batches):
-            resp = await self._native_http(
-                entry.profile_id,
-                'GET',
-                f'/api/sessions/{encoded_sid}/messages',
-                params={
-                    'profile': entry.name,
-                    'limit': fetch_limit,
-                    'offset': scan_offset,
-                    'order': 'latest',
-                    'inline_images': 'false',
-                    'include_compacted': 'true',
-                },
-            )
-            batch_msgs = resp.get('messages')
-            if not isinstance(batch_msgs, list):
-                raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')
-            if cursor is None and latest_raw_row is None and scan_offset == 0 and batch_msgs:
-                latest_raw_row = batch_msgs[-1]
-            last_batch_len = len(batch_msgs)
-            acc_raw = batch_msgs + acc_raw
-            projected_count += sum(1 for r in batch_msgs if project_display_row(r, fallback_id='probe') is not None)
-            scan_offset += last_batch_len
-            if projected_count >= limit or last_batch_len < fetch_limit:
-                break
+
+        if compact_ops and anchor_id is not None and decoded is not None:
+            # Stable anchor-ID backward scan: immune to rapid live tool appends at head.
+            frozen_head_fingerprint = decoded['hf']
+            anchor_str = str(anchor_id)
+            scan_offset = max(0, raw_offset - 32)
+            anchor_found = False
+            for _batch in range(max_hidden_skip_batches):
+                batch_offset = scan_offset
+                resp = await self._native_http(
+                    entry.profile_id,
+                    'GET',
+                    f'/api/sessions/{encoded_sid}/messages',
+                    params={
+                        'profile': entry.name,
+                        'limit': fetch_limit,
+                        'offset': batch_offset,
+                        'order': 'latest',
+                        'inline_images': 'false',
+                        'include_compacted': 'true',
+                    },
+                )
+                batch_msgs = resp.get('messages')
+                if not isinstance(batch_msgs, list):
+                    raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')
+                last_batch_len = len(batch_msgs)
+                scan_offset = batch_offset + last_batch_len
+                if not anchor_found:
+                    found_idx: int | None = None
+                    for idx in range(last_batch_len - 1, -1, -1):
+                        rid = _raw_row_id(batch_msgs[idx])
+                        if rid is not None and str(rid) == anchor_str:
+                            found_idx = idx
+                            break
+                    if found_idx is None:
+                        if last_batch_len < fetch_limit:
+                            break
+                        continue
+                    anchor_found = True
+                    # Index `found_idx` is the anchor row; strictly older rows are `batch_msgs[:found_idx]`.
+                    raw_offset = batch_offset + (last_batch_len - found_idx)
+                    acc_raw = list(batch_msgs[:found_idx])
+                else:
+                    acc_raw = self._dedupe_prepend_raw_batch(batch_msgs, acc_raw)
+
+                compacted_count, oldest_is_op = self._count_compacted_groups_fast(acc_raw)
+                enough = compacted_count > limit or (compacted_count == limit and not oldest_is_op)
+                if enough or last_batch_len < fetch_limit:
+                    break
+            if not anchor_found:
+                raise lp.LocalProfilesError('refresh_required')
+        else:
+            projected_count = 0
+            for _batch in range(max_hidden_skip_batches):
+                resp = await self._native_http(
+                    entry.profile_id,
+                    'GET',
+                    f'/api/sessions/{encoded_sid}/messages',
+                    params={
+                        'profile': entry.name,
+                        'limit': fetch_limit,
+                        'offset': scan_offset,
+                        'order': 'latest',
+                        'inline_images': 'false',
+                        'include_compacted': 'true',
+                    },
+                )
+                batch_msgs = resp.get('messages')
+                if not isinstance(batch_msgs, list):
+                    raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')
+                if cursor is None and latest_raw_row is None and scan_offset == 0 and batch_msgs:
+                    latest_raw_row = batch_msgs[-1]
+                last_batch_len = len(batch_msgs)
+                acc_raw = self._dedupe_prepend_raw_batch(batch_msgs, acc_raw)
+                scan_offset += last_batch_len
+                if compact_ops:
+                    compacted_count, oldest_is_op = self._count_compacted_groups_fast(acc_raw)
+                    enough = compacted_count > limit or (compacted_count == limit and not oldest_is_op)
+                    if enough or last_batch_len < fetch_limit:
+                        break
+                else:
+                    projected_count += sum(1 for r in batch_msgs if project_display_row(r, fallback_id='probe') is not None)
+                    if projected_count >= limit or last_batch_len < fetch_limit:
+                        break
 
         has_more_in_db = last_batch_len >= fetch_limit
 
         # R15-24: look back up to 3 small batches for tool-generated media split across the raw fetch cutoff.
         preceding_boundary_media: list[str] | None = None
-        if has_more_in_db and acc_raw:
-            total_in_slice = len(acc_raw)
-            probe_visible: list[tuple[int, dict[str, Any]]] = []
-            for idx, r_row in enumerate(acc_raw):
-                tail_pos = raw_offset + (total_in_slice - 1 - idx)
-                proj = project_display_row(r_row, fallback_id=f'raw-{tail_pos}')
-                if proj is not None:
-                    probe_visible.append((tail_pos, proj))
-            probe_selected = probe_visible[-limit:] if len(probe_visible) > limit else list(probe_visible)
-            if needs_boundary_media_lookback(probe_visible, probe_selected, has_more_in_db):
-                lb_paths: list[str] = []
-                lb_offset = scan_offset
-                lb_limit = 64
-                for _lb in range(3):
-                    lb_resp = await self._native_http(
-                        entry.profile_id,
-                        'GET',
-                        f'/api/sessions/{encoded_sid}/messages',
-                        params={
-                            'profile': entry.name,
-                            'limit': lb_limit,
-                            'offset': lb_offset,
-                            'order': 'latest',
-                            'inline_images': 'false',
-                            'include_compacted': 'true',
-                        },
-                    )
-                    lb_msgs = lb_resp.get('messages')
-                    if not isinstance(lb_msgs, list) or not lb_msgs:
-                        break
-                    found_paths, hit_stop = extract_trailing_tool_media(lb_msgs)
-                    if found_paths:
-                        lb_paths = found_paths + lb_paths
-                    if hit_stop or len(lb_msgs) < lb_limit:
-                        break
-                    lb_offset += len(lb_msgs)
-                if lb_paths:
-                    preceding_boundary_media = lb_paths
+        if has_more_in_db and acc_raw and needs_boundary_media_lookback_fast(
+            acc_raw,
+            limit=limit,
+            compact_ops=compact_ops,
+            has_more_in_db=has_more_in_db,
+        ):
+            lb_paths: list[str] = []
+            lb_offset = scan_offset
+            lb_limit = 64
+            for _lb in range(3):
+                lb_resp = await self._native_http(
+                    entry.profile_id,
+                    'GET',
+                    f'/api/sessions/{encoded_sid}/messages',
+                    params={
+                        'profile': entry.name,
+                        'limit': lb_limit,
+                        'offset': lb_offset,
+                        'order': 'latest',
+                        'inline_images': 'false',
+                        'include_compacted': 'true',
+                    },
+                )
+                lb_msgs = lb_resp.get('messages')
+                if not isinstance(lb_msgs, list) or not lb_msgs:
+                    break
+                found_paths, hit_stop = extract_trailing_tool_media(lb_msgs)
+                if found_paths:
+                    lb_paths = found_paths + lb_paths
+                if hit_stop or len(lb_msgs) < lb_limit:
+                    break
+                lb_offset += len(lb_msgs)
+            if lb_paths:
+                preceding_boundary_media = lb_paths
 
         live = self._live_sessions.get((entry.name, session_id))
         execution = {
@@ -2434,7 +3530,8 @@ class StockHermesBackend:
 
         # Validate the cursor against the owner *after* the offset-based reads. An
         # append during paging shifts those offsets even when the cursor was fresh.
-        if cursor is not None:
+        # Anchor-ID paging resolves the exact row ID and preserves the frozen head fingerprint.
+        if cursor is not None and frozen_head_fingerprint is None:
             head_resp = await self._native_http(
                 entry.profile_id,
                 'GET',
@@ -2451,22 +3548,45 @@ class StockHermesBackend:
             head_msgs = head_resp.get('messages')
             latest_raw_row = head_msgs[-1] if isinstance(head_msgs, list) and head_msgs else None
 
-        page = project_view_page(
-            acc_raw,
-            session_id=session_id,
-            owner=owner,
-            limit=limit,
-            cursor=cursor,
-            raw_offset=raw_offset,
-            fetch_limit=fetch_limit,
-            latest_raw_row=latest_raw_row,
-            secret_key=self._cursor_secret,
-            execution=execution,
-            stream=stream,
-            is_initial_head=(cursor is None),
-            has_more_in_db=has_more_in_db,
-            preceding_boundary_media=preceding_boundary_media,
-        )
+        if len(acc_raw) > 250:
+            page = await asyncio.to_thread(
+                project_view_page,
+                acc_raw,
+                session_id=session_id,
+                owner=owner,
+                limit=limit,
+                cursor=cursor,
+                raw_offset=raw_offset,
+                fetch_limit=fetch_limit,
+                latest_raw_row=latest_raw_row,
+                secret_key=self._cursor_secret,
+                execution=execution,
+                stream=stream,
+                is_initial_head=(cursor is None),
+                has_more_in_db=has_more_in_db,
+                preceding_boundary_media=preceding_boundary_media,
+                compact_ops=compact_ops,
+                frozen_head_fingerprint=frozen_head_fingerprint,
+            )
+        else:
+            page = project_view_page(
+                acc_raw,
+                session_id=session_id,
+                owner=owner,
+                limit=limit,
+                cursor=cursor,
+                raw_offset=raw_offset,
+                fetch_limit=fetch_limit,
+                latest_raw_row=latest_raw_row,
+                secret_key=self._cursor_secret,
+                execution=execution,
+                stream=stream,
+                is_initial_head=(cursor is None),
+                has_more_in_db=has_more_in_db,
+                preceding_boundary_media=preceding_boundary_media,
+                compact_ops=compact_ops,
+                frozen_head_fingerprint=frozen_head_fingerprint,
+            )
 
         # R15-03: resolve visible_head across trailing tool/hidden rows when initial head has_more_in_db.
         if cursor is None and isinstance(page.get('window'), dict) and page['window'].get('visible_head') is None and has_more_in_db:
@@ -2492,6 +3612,8 @@ class StockHermesBackend:
                 if not isinstance(vh_msgs, list):
                     break
                 for raw_row in reversed(vh_msgs):
+                    if not isinstance(raw_row, dict) or raw_row.get('role') not in ('user', 'assistant'):
+                        continue
                     proj = project_display_row(raw_row, fallback_id='vh')
                     if _is_visible_conversation_row(raw_row, proj):
                         resolved_vh = f'vis-{compute_head_fingerprint(raw_row)}'
@@ -2534,16 +3656,28 @@ class StockHermesBackend:
                     result['stage'] = live.stage
                 if live.streaming_text:
                     result['streaming_text'] = live.streaming_text
+            if live.operations:
+                result['operations'] = [dict(op) for op in live.operations]
             return result
         except (BackendUnavailable, TimeoutError, _RpcError):
             raise lp.LocalProfilesError('LOCAL_PROFILES_TRANSPORT_UNAVAILABLE') from None
         finally:
             authorize()
 
-    async def create_local_profile(self, profile_ref: str, request_id: str, title: str | None = None, *, authorize: Callable[[], None]) -> dict[str, Any]:
+    async def create_local_profile(
+        self,
+        profile_ref: str,
+        request_id: str,
+        title: str | None = None,
+        *,
+        project_id: str | None = None,
+        authorize: Callable[[], None],
+    ) -> dict[str, Any]:
         params: dict[str, Any] = {'request_id': request_id}
         if title is not None:
             params['title'] = title
+        if project_id is not None:
+            params['project_id'] = project_id
         if not lp.valid_ref(profile_ref) or not lp.valid_addressed_write_params(lp.CREATE, params):
             raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REQUEST')
         authorize()
@@ -2556,15 +3690,33 @@ class StockHermesBackend:
             wire: dict[str, Any] = {'profile': entry.name, 'source': 'gui', 'request_id': request_id}
             if title is not None:
                 wire['title'] = title
+            if project_id is not None:
+                paths_map = self._project_paths_by_profile.get(entry.ref, {})
+                if project_id not in paths_map:
+                    await self._read_session_projects(entry)
+                    authorize()
+                    paths_map = self._project_paths_by_profile.get(entry.ref, {})
+                resolved_proj = paths_map.get(project_id)
+                if resolved_proj is None:
+                    raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REQUEST')
+                raw_stock_pid, resolved_proj_path = resolved_proj
+                wire['project_id'] = raw_stock_pid
+                wire['cwd'] = str(resolved_proj_path)
+                wire['cwd_explicit'] = True
             raw = await self._ws_rpc('session.create', wire)
             authorize()
             if not isinstance(raw, dict) or not lp.literal(raw.get('session_id')):
                 raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')
-            return {
+            result_payload: dict[str, Any] = {
                 'session_id': raw['session_id'],
                 'title': raw.get('title') if isinstance(raw.get('title'), str) else (title or ''),
                 'profile_ref': profile_ref,
             }
+            if project_id is not None:
+                result_payload['project_id'] = project_id
+            return result_payload
+        except lp.LocalProfilesError:
+            raise
         except (BackendUnavailable, TimeoutError, _RpcError):
             raise lp.LocalProfilesError('LOCAL_PROFILES_TRANSPORT_UNAVAILABLE') from None
         finally:
@@ -2579,16 +3731,24 @@ class StockHermesBackend:
         *,
         authorize: Callable[[], None],
         image_attachment: dict[str, Any] | None = None,
+        image_attachments: list[dict[str, Any]] | None = None,
         _dispatch_state: dict[str, bool] | None = None,
         expected_visible_head: str | None = None,
     ) -> dict[str, Any]:
+        all_images: list[dict[str, Any]] = []
+        if image_attachments:
+            all_images.extend(image_attachments)
+        elif image_attachment is not None:
+            all_images.append(image_attachment)
         params: dict[str, Any] = {'session_id': session_id, 'text': text, 'submission_id': submission_id}
-        if image_attachment is not None:
-            params['image_attachment'] = image_attachment
+        if len(all_images) == 1 and image_attachments is None:
+            params['image_attachment'] = all_images[0]
+        elif all_images:
+            params['image_attachments'] = all_images
         if not lp.valid_ref(profile_ref) or not lp.valid_addressed_write_params(lp.SUBMIT, params):
             raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REQUEST')
         authorize()
-        if not self._allow_mutations or (image_attachment is not None and not self._allow_images):
+        if not self._allow_mutations or (all_images and not self._allow_images):
             raise lp.LocalProfilesError('BLOCKED_SDK_FEATURE_UNAVAILABLE')
         try:
             await self.ensure_connected()
@@ -2601,32 +3761,53 @@ class StockHermesBackend:
                 'text': text,
                 'submission_id': submission_id,
             }
-            if image_attachment is not None:
-                authorize()
-                attached = await self._ws_rpc(
-                    'image.attach_bytes',
-                    {
-                        'profile': entry.name,
-                        'session_id': session_id,
-                        'content_base64': image_attachment['content_base64'],
-                        'filename': image_attachment['filename'],
-                        'ext': image_attachment['ext'],
-                    },
-                )
-                if (not isinstance(attached, dict) or not isinstance(attached.get('path'), str)
-                        or not attached['path'].strip()):
-                    raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')
-                wire['attachments'] = [{
-                    'path': attached['path'],
-                    'mime': attached.get('mime') or ('image/png' if image_attachment['ext'] == 'png' else 'image/jpeg'),
-                }]
-            authorize()
             if expected_visible_head is not None:
-                head_page = await self._read_view(entry, session_id=session_id, limit=15, cursor=None)
+                authorize()
+                head_page = await self._read_view(
+                    entry, session_id=session_id, limit=15, cursor=None, compact_ops=True,
+                )
                 live_vh = (head_page.get('window') or {}).get('visible_head') if isinstance(head_page, dict) else None
                 if live_vh is None or live_vh != expected_visible_head:
                     raise lp.LocalProfilesError('HISTORY_CHANGED_CONFLICT')
-            raw = await self._ws_rpc('prompt.submit', wire, dispatch_state=_dispatch_state)
+            attached_list: list[dict[str, Any]] = []
+            try:
+                if all_images:
+                    for img in all_images:
+                        authorize()
+                        attached = await self._ws_rpc(
+                            'image.attach_bytes',
+                            {
+                                'profile': entry.name,
+                                'session_id': session_id,
+                                'content_base64': img['content_base64'],
+                                'filename': img['filename'],
+                                'ext': img['ext'],
+                            },
+                        )
+                        if (not isinstance(attached, dict) or not isinstance(attached.get('path'), str)
+                                or not attached['path'].strip()):
+                            raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')
+                        attached_list.append({
+                            'path': attached['path'],
+                            'mime': attached.get('mime') or ('image/png' if img['ext'] == 'png' else 'image/jpeg'),
+                        })
+                    wire['attachments'] = attached_list
+                authorize()
+                raw = await self._ws_rpc('prompt.submit', wire, dispatch_state=_dispatch_state)
+            except BaseException:
+                if attached_list and not (_dispatch_state and _dispatch_state.get('dispatched')):
+                    for item in attached_list:
+                        with contextlib.suppress(Exception):
+                            await self._ws_rpc(
+                                'image.detach',
+                                {
+                                    'profile': entry.name,
+                                    'session_id': session_id,
+                                    'path': item['path'],
+                                },
+                                timeout=3.0,
+                            )
+                raise
             authorize()
             if not isinstance(raw, dict):
                 raise lp.LocalProfilesError('LOCAL_PROFILES_INVALID_REPLY')

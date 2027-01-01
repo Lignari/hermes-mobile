@@ -14,7 +14,7 @@ import time
 from collections import deque
 from contextlib import suppress
 
-VALID_EVENTS = ('approval', 'clarify', 'input', 'completed', 'failed', 'unknown', 'test')
+VALID_EVENTS = ('approval', 'clarify', 'input', 'completed', 'failed', 'unknown', 'test', 'activity')
 MAX_DEVICES = 64
 MAX_BUFFER_PER_DEVICE = 32
 EVENT_TTL_SECONDS = 900  # docs/PRD.md: transport lifetime, not approval lifetime
@@ -54,15 +54,59 @@ def make_wake_payload(event, request_ref=None, *, kind=None, seq=None):
     return data
 
 
+def _is_activity_queue_item(item) -> bool:
+    payload = item[0] if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], dict) else item
+    return isinstance(payload, dict) and payload.get('kind') == 'activity'
+
+
+def _is_close_sentinel(item) -> bool:
+    return item is None or (isinstance(item, tuple) and len(item) == 2 and item[0] == '__close__')
+
+
 def _put_latest(queue, item):
-    """Runs on the subscriber's loop. Never blocks; drops the oldest entry when full."""
+    """Runs on the subscriber's loop. Never blocks; prioritizes close sentinels and non-activity events."""
+    if _is_close_sentinel(item):
+        while True:
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        with suppress(asyncio.QueueFull):
+            queue.put_nowait(item)
+        return
+    incoming_activity = _is_activity_queue_item(item)
     while True:
         try:
             queue.put_nowait(item)
             return
         except asyncio.QueueFull:
-            with suppress(asyncio.QueueEmpty):
-                queue.get_nowait()
+            # Drain buffered items to evict an older ephemeral 'activity' entry first
+            # so activity bursts never push approval/clarify/completed wakes out of the queue.
+            buffered = []
+            while True:
+                try:
+                    buffered.append(queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
+            evicted_activity = False
+            kept = []
+            for entry in buffered:
+                if not evicted_activity and _is_activity_queue_item(entry):
+                    evicted_activity = True
+                    continue
+                kept.append(entry)
+            if not evicted_activity:
+                if incoming_activity:
+                    # Queue is full of higher-priority events; drop the ephemeral activity wake.
+                    for entry in kept:
+                        with suppress(asyncio.QueueFull):
+                            queue.put_nowait(entry)
+                    return
+                if kept:
+                    kept.pop(0)
+            for entry in kept:
+                with suppress(asyncio.QueueFull):
+                    queue.put_nowait(entry)
 
 
 class DirectNotificationHub:
@@ -74,20 +118,33 @@ class DirectNotificationHub:
         self._lock = threading.Lock()
         # Epoch-based start keeps sequence numbers monotonic across Bridge restarts.
         self._seq = int(time.time()) * 1000
-        self._buffers = {}  # device -> deque[(seq, expires_monotonic, payload)]
-        self._subs = {}  # device -> list[(loop, queue)]
+        self._buffers = {}  # device -> deque[(seq, expires_monotonic, payload, grant_rev)] (non-activity events)
+        self._latest_activity = {}  # device -> (seq, expires_monotonic, payload, grant_rev) (at most 1 per device)
+        self._device_seen = {}  # device -> last monotonic activity timestamp for deterministic LRU eviction (N12)
+        self._subs = {}  # device -> list[(loop, queue, wants_rev)]
 
     def _prune_locked(self, now):
+        for device in list(self._latest_activity):
+            if self._latest_activity[device][1] <= now:
+                del self._latest_activity[device]
         for device in list(self._buffers):
             buffer = self._buffers[device]
             while buffer and buffer[0][1] <= now:
                 buffer.popleft()
             if not buffer and not self._subs.get(device):
                 del self._buffers[device]
-        while len(self._buffers) > MAX_DEVICES:
-            victim = next((d for d in self._buffers if not self._subs.get(d)),
-                          next(iter(self._buffers)))
-            del self._buffers[victim]
+        all_devices = set(self._buffers) | set(self._latest_activity)
+        for device in list(self._device_seen):
+            if device not in all_devices and not self._subs.get(device):
+                del self._device_seen[device]
+        while len(all_devices) > MAX_DEVICES:
+            inactive = [d for d in all_devices if not self._subs.get(d)]
+            pool = inactive if inactive else list(all_devices)
+            victim = min(pool, key=lambda d: self._device_seen.get(d, 0.0))
+            self._buffers.pop(victim, None)
+            self._latest_activity.pop(victim, None)
+            self._device_seen.pop(victim, None)
+            all_devices.discard(victim)
 
     def publish(self, device_id, event, request_ref=None, *, kind=None, grant_rev=None):
         if not isinstance(device_id, str) or not device_id:
@@ -97,9 +154,15 @@ class DirectNotificationHub:
             self._seq += 1
             seq = self._seq
             payload = make_wake_payload(event, request_ref, kind=kind, seq=seq)
+            self._device_seen[device_id] = float(seq)
+            if event == 'activity':
+                # Ephemeral activity wakes live in a single-slot sidecar so they can never
+                # evict approvals, clarifies, or turn completions from the 32-entry buffer (H1).
+                self._latest_activity[device_id] = (seq, now + EVENT_TTL_SECONDS, payload, grant_rev)
+            else:
+                buffer = self._buffers.setdefault(device_id, deque(maxlen=MAX_BUFFER_PER_DEVICE))
+                buffer.append((seq, now + EVENT_TTL_SECONDS, payload, grant_rev))
             self._prune_locked(now)
-            buffer = self._buffers.setdefault(device_id, deque(maxlen=MAX_BUFFER_PER_DEVICE))
-            buffer.append((seq, now + EVENT_TTL_SECONDS, payload, grant_rev))
             subscribers = list(self._subs.get(device_id, ()))
         delivered = 0
         for loop, queue, wants_rev in subscribers:
@@ -115,6 +178,8 @@ class DirectNotificationHub:
         evicted = []
         with self._lock:
             self._buffers.pop(device_id, None)
+            self._latest_activity.pop(device_id, None)
+            self._device_seen.pop(device_id, None)
             evicted = list(self._subs.pop(device_id, ()))
         for old_loop, old_queue, _wants_rev in evicted:
             with suppress(RuntimeError):
@@ -147,12 +212,19 @@ class DirectNotificationHub:
         evicted = []
         with self._lock:
             self._prune_locked(now)
+            entries = [
+                (seq, payload, grant_rev)
+                for seq, expires, payload, grant_rev in self._buffers.get(device_id, ())
+                if seq > since and expires > now
+            ]
+            latest_act = self._latest_activity.get(device_id)
+            if latest_act is not None and latest_act[0] > since and latest_act[1] > now:
+                entries.append((latest_act[0], latest_act[2], latest_act[3]))
+            entries.sort(key=lambda item: item[0])
             if include_grant_rev:
-                backlog = [(payload, grant_rev) for seq, expires, payload, grant_rev in self._buffers.get(device_id, ())
-                           if seq > since and expires > now]
+                backlog = [(payload, grant_rev) for _seq, payload, grant_rev in entries]
             else:
-                backlog = [payload for seq, expires, payload, _grant_rev in self._buffers.get(device_id, ())
-                           if seq > since and expires > now]
+                backlog = [payload for _seq, payload, _grant_rev in entries]
             subs = self._subs.setdefault(device_id, [])
             while len(subs) >= MAX_CONNECTIONS_PER_DEVICE:
                 evicted.append(subs.pop(0))

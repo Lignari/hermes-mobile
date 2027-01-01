@@ -422,7 +422,7 @@ internal class AppUpdateController(
             if (state.phase == AppUpdatePhase.CHECKING || state.phase == AppUpdatePhase.DOWNLOADING) return
             val last = state.lastCheckedAtMs
             if (last != null && now - last < minAutoCheckIntervalMs &&
-                state.phase !in setOf(AppUpdatePhase.IDLE, AppUpdatePhase.ERROR)
+                state.phase != AppUpdatePhase.IDLE
             ) {
                 return
             }

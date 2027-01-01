@@ -8,7 +8,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('doctor', 'init', 'setup', 'pair', 'pair-ui', 'apk-qr', 'wizard', 'repair', 'status', 'rollback', 'uninstall')]
+    [ValidateSet('doctor', 'init', 'setup', 'pair', 'pair-ui', 'apk-qr', 'wizard', 'repair', 'upgrade', 'status', 'rollback', 'uninstall')]
     [string]$Mode = 'doctor',
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Rest

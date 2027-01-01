@@ -25,6 +25,7 @@ internal object DeviceAuthGuard {
         onSuccess: () -> Unit,
         onCancelled: (String) -> Unit,
         unavailableMessage: String = noLockMessage,
+        cancellationSignal: CancellationSignal = CancellationSignal(),
     ) {
         val keyguard = activity.getSystemService(KeyguardManager::class.java)
         val biometric = activity.getSystemService(BiometricManager::class.java)
@@ -47,7 +48,7 @@ internal object DeviceAuthGuard {
                 .setAllowedAuthenticators(authenticators)
                 .build()
             prompt.authenticate(
-                CancellationSignal(),
+                cancellationSignal,
                 activity.mainExecutor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {

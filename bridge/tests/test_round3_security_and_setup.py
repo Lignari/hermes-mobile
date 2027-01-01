@@ -139,7 +139,11 @@ def test_legacy_upload_rejects_decompression_bomb_and_artifact_download_supports
         store.close()
 
 
-def test_upload_and_ota_apk_rate_limits(tmp_path: Path):
+def test_upload_and_ota_apk_rate_limits(tmp_path: Path, monkeypatch):
+    from hermes_mobile_bridge import app_updates as _au
+
+    monkeypatch.setattr(_au, 'DEFAULT_GITHUB_UPDATES_REPO', '')
+    monkeypatch.delenv('HERMES_GITHUB_UPDATES_REPO', raising=False)
     store = Store(tmp_path / 'meta.sqlite3', 'default')
     try:
         _, token = _pair_device(store, 'Phone-Rate')

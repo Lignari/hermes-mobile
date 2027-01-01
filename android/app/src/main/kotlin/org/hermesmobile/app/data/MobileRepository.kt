@@ -39,7 +39,7 @@ fun JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNull { optJ
  */
 class MobileRepository internal constructor(
     private val store: LocalStore,
-    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val asyncLoad: Boolean = false,
     private val installationKeys: InstallationKeys = AndroidInstallationKeys,
     private val gatewayFactory: (String, String, String) -> Gateway = { url, access, pin -> Gateway(url, access, pin) },
@@ -652,7 +652,21 @@ class MobileRepository internal constructor(
         val binding = bindingFingerprint()
         if (ep.isBlank() || cert.isBlank() || access.isBlank()) return@withLock
         val existing = withContext(Dispatchers.IO) { runCatching { ws.load() }.getOrNull() }
-        if (existing != null && existing.endpoint == ep && existing.pin == cert && existing.binding == binding) return@withLock
+        val nowMs = System.currentTimeMillis()
+        val remainingMs = when {
+            existing == null -> -1L
+            existing.expiresAtMs == Long.MAX_VALUE -> Long.MAX_VALUE
+            else -> existing.expiresAtMs - nowMs
+        }
+        val wakeRenewThresholdMs = 15L * 24L * 60L * 60L * 1000L
+        if (existing != null &&
+            existing.endpoint == ep &&
+            existing.pin == cert &&
+            existing.binding == binding &&
+            remainingMs > wakeRenewThresholdMs
+        ) {
+            return@withLock
+        }
         runCatching {
             val res = withContext(Dispatchers.IO) {
                 gatewayFactory(ep, access, cert).call("/device-auth/wake-token", JSONObject(), method = "POST")
@@ -668,15 +682,17 @@ class MobileRepository internal constructor(
                     }
                     return@withLock
                 }
+                val expiresInSec = res.optLong("expires_in", 30L * 86_400L).coerceIn(60L, 365L * 86_400L)
+                val nextExpiresAtMs = System.currentTimeMillis() + expiresInSec * 1000L
                 withContext(Dispatchers.IO) {
-                    ws.save(WakeCredentials(ep, cert, wk, binding))
+                    ws.save(WakeCredentials(ep, cert, wk, binding, nextExpiresAtMs))
                     if (wakeConsentGeneration != startGen || scopeGeneration != startScope || !paired || !backgroundNotificationsEnabledProvider()) {
                         runCatching { ws.clear() }
                         return@withContext
                     }
                 }
                 if (wakeConsentGeneration == startGen && scopeGeneration == startScope && paired && backgroundNotificationsEnabledProvider()) {
-                    withContext(Dispatchers.Main) { onWakeTokenUpdated() }
+                    withContext(dispatcher) { onWakeTokenUpdated() }
                 }
             }
         }
@@ -815,6 +831,9 @@ class MobileRepository internal constructor(
         if (sealedProfilesDirty) {
             syncSealedProfilesNow()
         }
+        if (backgroundNotificationsEnabledProvider() && loadWakeCredentials() == null) {
+            scope.launch { ensureWakeTokenSynced() }
+        }
         profileReads.enable()
         if (!profileReads.state.loading) {
             Gateway.evictIdleConnections()
@@ -852,6 +871,9 @@ class MobileRepository internal constructor(
         if (requireAppUnlock && !sessionUnlocked) return
         if (sealedProfilesDirty) {
             syncSealedProfilesNow()
+        }
+        if (backgroundNotificationsEnabledProvider() && loadWakeCredentials() == null) {
+            scope.launch { ensureWakeTokenSynced() }
         }
         profileReads.enable()
         Gateway.evictIdleConnections()
@@ -1125,7 +1147,7 @@ class MobileRepository internal constructor(
                         saved.remove("token")
                         saved.remove("refresh_token")
                         token = access
-                        trustedExpiresAt = started + 870_000L
+                        trustedExpiresAt = started + ((device.lastGrantedExpiresInSeconds - 60L).coerceIn(60L, 3540L) * 1000L)
                         trustedRetryAt = 0L
                         issuedSlot.set(null)
                         true

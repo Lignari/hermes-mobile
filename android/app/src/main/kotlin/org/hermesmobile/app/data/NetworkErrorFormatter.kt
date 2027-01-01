@@ -38,6 +38,10 @@ internal object NetworkErrorFormatter {
                     ErrorCategory.TAILSCALE_OR_PC_UNREACHABLE to ErrorText.HOST_NOT_FOUND.text()
                 }
             is SSLException -> ErrorCategory.TLS_ERROR to ErrorText.TLS.text()
+            is DeviceKeyUnavailable -> ErrorCategory.TOKEN_EXPIRED to (
+                cause.message?.takeIf { it.isNotBlank() }
+                    ?: ErrorText.HTTP_401.text()
+                )
             is HttpFailure -> classifyHttp(cause)
             is IllegalStateException, is IllegalArgumentException ->
                 ErrorCategory.UNKNOWN to
@@ -73,6 +77,9 @@ internal object NetworkErrorFormatter {
         }
         if (code == "UNSAFE_ZIP_MEMBER") {
             return ErrorCategory.GATEWAY_ERROR to ErrorText.UNSAFE_ZIP_MEMBER.text(language)
+        }
+        if (code == "LOCAL_PROFILES_GRANT_REQUIRED") {
+            return ErrorCategory.PERMISSION_DENIED to ErrorText.LOCAL_PROFILES_GRANT_REQUIRED.text(language)
         }
         if (code == "BLOCKED_PROFILE_METHOD" || failure.code == 409) {
             return ErrorCategory.GATEWAY_ERROR to ErrorText.HTTP_409.text(language)

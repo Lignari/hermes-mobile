@@ -14,9 +14,13 @@ import org.json.JSONObject
 internal object ChatTimelineFormatting {
     private val polishLocale = Locale("pl", "PL")
     private val timeHmFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", polishLocale)
-    private val sameYearDayFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMMM", polishLocale)
-    private val otherYearDayFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMMM yyyy", polishLocale)
-    private val shortDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", polishLocale)
+    private val timeHmsFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+    private val sameYearDayFormatters: Map<AppLanguage, DateTimeFormatter> =
+        AppLanguage.entries.associateWith { DateTimeFormatter.ofPattern("d MMMM", Locale.forLanguageTag(it.localeTag)) }
+    private val otherYearDayFormatters: Map<AppLanguage, DateTimeFormatter> =
+        AppLanguage.entries.associateWith { DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag(it.localeTag)) }
+    private val shortDateFormatters: Map<AppLanguage, DateTimeFormatter> =
+        AppLanguage.entries.associateWith { DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag(it.localeTag)) }
 
     fun extractMessageInstant(row: JSONObject, zone: ZoneId = ZoneId.systemDefault()): Instant? {
         for (field in listOf("created_at", "timestamp", "ts", "updated_at")) {
@@ -74,12 +78,42 @@ internal object ChatTimelineFormatting {
     fun formatDaySeparator(date: LocalDate, today: LocalDate, language: AppLanguage = AppLanguage.PL): String = when {
         date == today -> todayWord(language)
         date == today.minusDays(1) -> yesterdayWord(language)
-        date.year == today.year -> date.format(DateTimeFormatter.ofPattern("d MMMM", localeFor(language)))
-        else -> date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", localeFor(language)))
+        date.year == today.year -> date.format(sameYearDayFormatters.getValue(language))
+        else -> date.format(otherYearDayFormatters.getValue(language))
     }
 
     fun formatTimeHm(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
         instant.atZone(zone).format(timeHmFormatter)
+
+    fun formatTimeHms(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
+        instant.atZone(zone).format(timeHmsFormatter)
+
+    fun formatTimeRangeHm(firstRaw: Any?, lastRaw: Any?, zone: ZoneId = ZoneId.systemDefault()): String? {
+        val first = parseInstant(firstRaw, zone)
+        val last = parseInstant(lastRaw, zone)
+        return when {
+            first != null && last != null -> {
+                val a = formatTimeHm(first, zone)
+                val b = formatTimeHm(last, zone)
+                if (a == b) a else "$a–$b"
+            }
+            first != null -> formatTimeHm(first, zone)
+            last != null -> formatTimeHm(last, zone)
+            else -> null
+        }
+    }
+
+    fun formatDurationShort(startedAtRaw: Any?, finishedAtRaw: Any?, zone: ZoneId = ZoneId.systemDefault()): String? {
+        val start = parseInstant(startedAtRaw, zone) ?: return null
+        val end = parseInstant(finishedAtRaw, zone) ?: return null
+        val ms = ChronoUnit.MILLIS.between(start, end)
+        if (ms < 0L) return null
+        return when {
+            ms < 1_000L -> "${ms}ms"
+            ms < 60_000L -> String.format(Locale.US, "%.1fs", ms / 1000.0)
+            else -> "${ms / 60_000L}m ${(ms % 60_000L) / 1_000L}s"
+        }
+    }
 
     fun formatRelativeActivity(
         epochSecondsOrMillis: Double,
@@ -97,7 +131,7 @@ internal object ChatTimelineFormatting {
         return when {
             date == today -> formatTimeHm(instant, zone)
             date == today.minusDays(1) -> yesterdayWord(language)
-            else -> date.format(DateTimeFormatter.ofPattern("d MMM", localeFor(language))).trimEnd('.')
+            else -> date.format(shortDateFormatters.getValue(language)).trimEnd('.')
         }
     }
 }

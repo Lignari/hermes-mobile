@@ -13,7 +13,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.hermesmobile.app.R
 import org.hermesmobile.app.data.AttachmentPolicy
+import org.hermesmobile.app.ui.AppLanguageRegistry
+import org.hermesmobile.app.ui.localizedContext
 
 internal data class ExportGrantToken(
     val profileRef: String,
@@ -100,6 +103,123 @@ internal object MediaShareActions {
         else -> error("Unsupported image export")
     }
 
+    suspend fun exportImageBytes(
+        context: Context,
+        kind: PendingExportKind,
+        bytes: ByteArray,
+        mime: String,
+        filename: String,
+        guard: ExportGrantToken,
+    ): Result<String?> = when (kind) {
+        PendingExportKind.SAVE_IMAGE -> saveImageBytesToGallery(context, bytes, mime, filename, guard)
+        PendingExportKind.SHARE -> {
+            val res = shareBytesOnMain(context, bytes, mime, filename, guard)
+            res.map { null }
+        }
+        else -> error("Unsupported image export")
+    }
+
+    suspend fun saveImageBytesToGallery(
+        context: Context,
+        bytes: ByteArray,
+        mime: String,
+        filename: String,
+        exportGuard: ExportGrantToken,
+    ): Result<String> = runCatching {
+        val safeMime = if (mime.startsWith("image/")) mime else "image/png"
+        val safeName = AttachmentPolicy.sanitizeFilename(filename, safeMime)
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
+            put(MediaStore.Images.Media.MIME_TYPE, safeMime)
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Hermes")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("Nie udało się utworzyć wpisu w Galerii.")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+            } ?: error("Nie można zapisać strumienia obrazu.")
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            currentCoroutineContext().ensureActive()
+            val updated = ExportGrantGate.commitAuthorized(exportGuard) {
+                resolver.update(uri, values, null, null)
+            }
+            check(updated == 1) { "Nie udało się opublikować obrazu w Galerii." }
+            localizedContext(context, AppLanguageRegistry.current).getString(R.string.media_saved_gallery, safeName)
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+
+    private suspend fun shareBytesOnMain(
+        context: Context,
+        bytes: ByteArray,
+        mime: String,
+        filename: String,
+        exportGuard: ExportGrantToken,
+    ): Result<Unit> = runCatching {
+        val dir = File(File(context.cacheDir, "shared"), java.util.UUID.randomUUID().toString())
+        val safeName = AttachmentPolicy.sanitizeFilename(filename, mime)
+        val target = File(dir, safeName)
+        var handedOff = false
+        try {
+            check(dir.mkdirs())
+            target.writeBytes(bytes)
+            val chooser = shareChooser(context, target, mime)
+            withContext(Dispatchers.Main.immediate) {
+                ExportGrantGate.commitAuthorized(exportGuard) {
+                    context.startActivity(chooser)
+                    handedOff = true
+                }
+            }
+        } finally {
+            if (!handedOff) runCatching { dir.deleteRecursively() }
+        }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+
+    suspend fun openFileWithSystemApp(
+        context: Context,
+        bytes: ByteArray,
+        mime: String,
+        filename: String,
+        exportGuard: ExportGrantToken? = null,
+    ): Result<Unit> = runCatching {
+        val dir = File(File(context.cacheDir, "shared"), java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+        val safeName = AttachmentPolicy.sanitizeFilename(filename, mime)
+        val target = File(dir, safeName)
+        var handedOff = false
+        try {
+            target.writeBytes(bytes)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", target)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime.ifBlank { "application/octet-stream" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            withContext(Dispatchers.Main.immediate) {
+                val handoff = {
+                    context.startActivity(viewIntent)
+                    handedOff = true
+                }
+                if (exportGuard != null) {
+                    ExportGrantGate.commitAuthorized(exportGuard, handoff)
+                } else {
+                    handoff()
+                }
+            }
+        } catch (anf: android.content.ActivityNotFoundException) {
+            throw java.io.IOException("NO_APP_TO_OPEN", anf)
+        } finally {
+            if (!handedOff) runCatching { dir.deleteRecursively() }
+        }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+
     private suspend fun saveImageToGallery(
         context: Context,
         bitmap: Bitmap,
@@ -127,7 +247,7 @@ internal object MediaShareActions {
                 resolver.update(uri, values, null, null)
             }
             check(updated == 1) { "Nie udało się opublikować obrazu w Galerii." }
-            "Zapisano w Galerii: Pictures/Hermes/$safeName"
+            localizedContext(context, AppLanguageRegistry.current).getString(R.string.media_saved_gallery, safeName)
         } catch (t: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw t
@@ -163,7 +283,7 @@ internal object MediaShareActions {
                 resolver.update(uri, values, null, null)
             }
             check(updated == 1) { "Nie udało się opublikować pliku w Pobranych." }
-            "Zapisano w Pobranych: Downloads/Hermes/$safeName"
+            localizedContext(context, AppLanguageRegistry.current).getString(R.string.media_saved_downloads, safeName)
         } catch (t: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw t
@@ -182,13 +302,32 @@ internal object MediaShareActions {
         val target = File(dir, safeName)
         try {
             target.writeBytes(bytes)
+            val chooser = shareChooser(context, target, mime)
             val handoff = {
-                context.startActivity(shareChooser(context, target, mime))
+                val launch = { context.startActivity(chooser) }
+                if (exportGuard != null) {
+                    ExportGrantGate.commitAuthorized(exportGuard, launch)
+                } else {
+                    launch()
+                }
             }
-            if (exportGuard != null) {
-                ExportGrantGate.commitAuthorized(exportGuard, handoff)
-            } else {
+            val mainLooper = android.os.Looper.getMainLooper()
+            if (mainLooper == null || android.os.Looper.myLooper() == mainLooper) {
                 handoff()
+            } else {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var mainErr: Throwable? = null
+                android.os.Handler(mainLooper).post {
+                    try {
+                        handoff()
+                    } catch (t: Throwable) {
+                        mainErr = t
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                mainErr?.let { throw it }
             }
         } catch (t: Throwable) {
             if (t is CancellationException || exportGuard != null) {
@@ -228,7 +367,7 @@ internal object MediaShareActions {
                 resolver.update(uri, values, null, null)
             }
             check(updated == 1) { "Nie udało się opublikować wideo w Galerii." }
-            "Zapisano w Galerii: Movies/Hermes/$safeName"
+            localizedContext(context, AppLanguageRegistry.current).getString(R.string.media_saved_video, safeName)
         } catch (t: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw t
@@ -292,10 +431,24 @@ internal object MediaShareActions {
         }
     }
 
+    private val videoClearExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "hermes-video-cache-clean").apply { isDaemon = true }
+    }
+
     fun clearReplyVideoCache(context: Context) {
-        synchronized(videoCacheLock) {
-            videoClearGen.incrementAndGet()
-            runCatching { File(context.cacheDir, "reply-video-cache").deleteRecursively() }
+        val dir = File(context.cacheDir, "reply-video-cache")
+        videoClearGen.incrementAndGet()
+        val mainLooper = android.os.Looper.getMainLooper()
+        if (mainLooper != null && android.os.Looper.myLooper() == mainLooper) {
+            videoClearExecutor.execute {
+                synchronized(videoCacheLock) {
+                    runCatching { dir.deleteRecursively() }
+                }
+            }
+        } else {
+            synchronized(videoCacheLock) {
+                runCatching { dir.deleteRecursively() }
+            }
         }
     }
 

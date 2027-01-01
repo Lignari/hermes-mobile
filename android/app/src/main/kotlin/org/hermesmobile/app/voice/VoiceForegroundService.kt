@@ -25,6 +25,7 @@ internal object VoiceServiceBridge {
     @Volatile var onStop: (() -> Unit)? = null
     @Volatile var isForegroundRunning: Boolean = false
     @Volatile var onForegroundLost: (() -> Unit)? = null
+    @Volatile var expectedStop: Boolean = false
 }
 
 /**
@@ -34,6 +35,9 @@ internal object VoiceServiceBridge {
  * - Always exposes persistent notification with distinct "Pauza" / "Wznów" (auth-required) and "Zakończ" actions.
  */
 class VoiceForegroundService : Service() {
+    @Volatile private var currentFgType: Int = -1
+    @Volatile private var micHeldInFgs: Boolean = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -50,17 +54,18 @@ class VoiceForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
+                VoiceServiceBridge.expectedStop = true
                 VoiceServiceBridge.onStop?.invoke()
                 stopSelfCleanly()
                 return START_NOT_STICKY
             }
             ACTION_UPDATE -> {
+                VoiceServiceBridge.expectedStop = false
                 val lctx = localizedContext(this, AppLanguageRegistry.current)
                 val statusText = intent.getStringExtra(EXTRA_STATUS) ?: lctx.getString(R.string.fgs_live_active)
                 val paused = intent.getBooleanExtra(EXTRA_PAUSED, false)
                 val includeMic = intent.getBooleanExtra(EXTRA_INCLUDE_MIC, false)
                 ensureChannel(lctx)
-                val notification = buildNotification(lctx, statusText, paused)
                 val fgType = if (Build.VERSION.SDK_INT >= 30) {
                     if (includeMic) {
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -70,15 +75,30 @@ class VoiceForegroundService : Service() {
                 } else {
                     0
                 }
+                val notification = buildNotification(lctx, statusText, paused, openActivityToResume = paused && !includeMic)
+                if (VoiceServiceBridge.isForegroundRunning && currentFgType == fgType) {
+                    val nm = getSystemService(NotificationManager::class.java)
+                    if (nm != null && runCatching { nm.notify(NOTIFICATION_ID, notification); true }.getOrDefault(false)) {
+                        micHeldInFgs = includeMic
+                        return START_NOT_STICKY
+                    }
+                }
                 val started = runCatching {
                     ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
                 }.isSuccess
                 if (started) {
                     VoiceServiceBridge.isForegroundRunning = true
+                    currentFgType = fgType
+                    micHeldInFgs = includeMic
                 } else if (includeMic && Build.VERSION.SDK_INT >= 30) {
                     // Android 14+/36 may refuse elevating microphone FGS from background after pause;
                     // keep silent mediaPlayback FGS alive in paused state instead of killing the session (R14-44).
-                    val fallbackNotif = buildNotification(lctx, lctx.getString(R.string.fgs_live_tap_to_resume), paused = true)
+                    val fallbackNotif = buildNotification(
+                        lctx,
+                        lctx.getString(R.string.fgs_live_tap_to_resume),
+                        paused = true,
+                        openActivityToResume = true,
+                    )
                     val fallbackOk = runCatching {
                         ServiceCompat.startForeground(
                             this,
@@ -89,16 +109,20 @@ class VoiceForegroundService : Service() {
                     }.isSuccess
                     if (fallbackOk) {
                         VoiceServiceBridge.isForegroundRunning = true
+                        currentFgType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                        micHeldInFgs = false
                         VoiceServiceBridge.onPause?.invoke()
                     } else {
                         VoiceServiceBridge.isForegroundRunning = false
-                        stopSelfCleanly()
-                        VoiceServiceBridge.onForegroundLost?.invoke()
+                        currentFgType = -1
+                        micHeldInFgs = false
+                        stopSelfCleanly(notifyLost = true)
                     }
                 } else {
                     VoiceServiceBridge.isForegroundRunning = false
-                    stopSelfCleanly()
-                    VoiceServiceBridge.onForegroundLost?.invoke()
+                    currentFgType = -1
+                    micHeldInFgs = false
+                    stopSelfCleanly(notifyLost = true)
                 }
                 return START_NOT_STICKY
             }
@@ -110,13 +134,20 @@ class VoiceForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        val unexpected = !VoiceServiceBridge.expectedStop
+        VoiceServiceBridge.expectedStop = false
         VoiceServiceBridge.isForegroundRunning = false
+        currentFgType = -1
+        micHeldInFgs = false
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
-        VoiceServiceBridge.onForegroundLost?.invoke()
+        if (unexpected) {
+            VoiceServiceBridge.onForegroundLost?.invoke()
+        }
         super.onDestroy()
     }
 
-    private fun stopSelfCleanly() {
+    private fun stopSelfCleanly(notifyLost: Boolean = false) {
+        VoiceServiceBridge.expectedStop = !notifyLost
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
@@ -135,7 +166,12 @@ class VoiceForegroundService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(lctx: Context, statusText: String, paused: Boolean): Notification {
+    private fun buildNotification(
+        lctx: Context,
+        statusText: String,
+        paused: Boolean,
+        openActivityToResume: Boolean = false,
+    ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -152,13 +188,17 @@ class VoiceForegroundService : Service() {
             pauseIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val resumeIntent = Intent(this, VoiceForegroundService::class.java).setAction(ACTION_RESUME)
-        val resumePending = PendingIntent.getService(
-            this,
-            104,
-            resumeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val resumePending = if (openActivityToResume) {
+            openPending
+        } else {
+            val resumeIntent = Intent(this, VoiceForegroundService::class.java).setAction(ACTION_RESUME)
+            PendingIntent.getService(
+                this,
+                104,
+                resumeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
         val stopIntent = Intent(this, VoiceForegroundService::class.java).setAction(ACTION_STOP)
         val stopPending = PendingIntent.getService(
             this,
@@ -174,7 +214,7 @@ class VoiceForegroundService : Service() {
             NotificationCompat.Action.Builder(0, lctx.getString(R.string.live_pause), pausePending).build()
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_hermes)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(lctx.getString(R.string.fgs_live_title))
             .setContentText(statusText)
             .setOngoing(true)
@@ -213,6 +253,7 @@ class VoiceForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            VoiceServiceBridge.expectedStop = true
             runCatching { context.stopService(Intent(context, VoiceForegroundService::class.java)) }
         }
     }

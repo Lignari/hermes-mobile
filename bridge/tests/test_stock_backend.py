@@ -400,8 +400,10 @@ def test_stock_backend_end_to_end_flows_and_restart_recovery(tmp_path, fake_stoc
             inv_resp = await client.get('/mobile/v1/sessions', headers=pheaders)
             assert inv_resp.status_code == 200
             sessions = inv_resp.json()['sessions']
+            from hermes_mobile_bridge.stock_backend import _opaque_project_id
+
             assert sessions[0]['session_id'] == 'sess-1'
-            assert sessions[0]['project_id'] == 'proj-hermes'
+            assert sessions[0]['project_id'] == _opaque_project_id('proj-hermes')
             assert sessions[0]['project_name'] == 'Hermes Mobile'
             assert sessions[0]['state'] == 'running'
 
@@ -452,6 +454,7 @@ def test_stock_backend_end_to_end_flows_and_restart_recovery(tmp_path, fake_stoc
             )
             assert sub.status_code == 200
             assert sub.json()['admission_id'] == 'adm-100'
+            assert any(m == 'runtime.describe' for m, _ in fake_stock.rpc_log)
             assert any(m == 'image.attach_bytes' for m, _ in fake_stock.rpc_log)
 
             # Give WS reader a moment to ingest tool.start & approval.request

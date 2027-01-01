@@ -523,17 +523,22 @@ def _windows_pipe_request(pipe_name: str, payload: bytes, timeout: float) -> byt
 
     deadline = time.monotonic() + max(0.5, float(timeout))
     flags = FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
-    handle = kernel32.CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, None, OPEN_EXISTING, flags, None)
-    if handle == INVALID_HANDLE_VALUE or handle is None:
+    handle = INVALID_HANDLE_VALUE
+    while True:
+        handle = kernel32.CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, None, OPEN_EXISTING, flags, None)
+        if handle != INVALID_HANDLE_VALUE and handle is not None:
+            break
         err = ctypes.get_last_error()
-        if err == ERROR_PIPE_BUSY:
-            wait_ms = max(100, int(max(0.1, deadline - time.monotonic()) * 1000))
-            if kernel32.WaitNamedPipeW(pipe_name, wait_ms):
-                handle = kernel32.CreateFileW(
-                    pipe_name, GENERIC_READ | GENERIC_WRITE, 0, None, OPEN_EXISTING, flags, None
-                )
-        if handle == INVALID_HANDLE_VALUE or handle is None:
-            raise _PipeUnavailableError('stock Hermes gateway control pipe unavailable')
+        if err != ERROR_PIPE_BUSY:
+            break
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            break
+        wait_ms = max(50, min(500, int(rem * 1000)))
+        if not kernel32.WaitNamedPipeW(pipe_name, wait_ms):
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+    if handle == INVALID_HANDLE_VALUE or handle is None:
+        raise _PipeUnavailableError('stock Hermes gateway control pipe unavailable')
 
     kernel32.ResetEvent.argtypes = [wt.HANDLE]
     kernel32.ResetEvent.restype = wt.BOOL

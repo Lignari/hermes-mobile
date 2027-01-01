@@ -41,15 +41,16 @@ class Staging:
                 removed += 1
             # All profiles protect their known blobs; another profile's metadata is not altered.
             known = {r[0] for r in db.execute('SELECT id FROM artifacts')}
-            for path in self.root.iterdir():
-                if not UUID_NAME.fullmatch(path.name) or path.name in known:
-                    continue
-                try:
-                    if path.lstat().st_mtime <= now-self.ttl:
-                        path.unlink()
-                        removed += 1
-                except OSError:
-                    continue
+            if self.root.is_dir():
+                for path in self.root.iterdir():
+                    if not UUID_NAME.fullmatch(path.name) or path.name in known:
+                        continue
+                    try:
+                        if path.lstat().st_mtime <= now-self.ttl:
+                            path.unlink()
+                            removed += 1
+                    except OSError:
+                        continue
         return removed
 
     def purge_device(self, device: str) -> int:

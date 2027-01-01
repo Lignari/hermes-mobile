@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -273,6 +274,7 @@ internal fun HermesLockScreen(
             onClick = onUnlock,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .widthIn(max = 420.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 32.dp, vertical = 28.dp)
                 .heightIn(min = 52.dp)

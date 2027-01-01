@@ -29,6 +29,9 @@ internal class ProfileHttpBridge(
     @Volatile
     private var writesCapable = false
 
+    @Volatile
+    private var lastLiveStreamToken: String? = null
+
     override suspend fun supported(): Boolean {
         val device = if (hasTrustedDevice()) trustedDeviceProvider() else null
         ensureProfileAuth(null)
@@ -51,6 +54,17 @@ internal class ProfileHttpBridge(
     override suspend fun history(ref: String, session: String, cursor: String?): JSONObject =
         profileHttp { api, budget -> api.profileHistory(ref, session, cursor, budget) }
 
+    override suspend fun sessionOperations(
+        ref: String,
+        sessionId: String,
+        fromRowId: String,
+        toRowId: String,
+        offset: Int,
+        limit: Int,
+    ): JSONObject = profileHttp { api, budget ->
+        api.profileSessionOperations(ref, sessionId, fromRowId, toRowId, offset, limit, budget)
+    }
+
     override suspend fun submit(ref: String, session: String, submissionId: String, text: String): JSONObject =
         submitWithAttachments(ref, session, submissionId, text, emptyList())
 
@@ -69,15 +83,100 @@ internal class ProfileHttpBridge(
         text: String,
         attachments: List<String>,
         expectedVisibleHead: String?,
+        onWireStart: (() -> Unit)?,
     ): JSONObject = profileSubmitHttpCancellable { api, onCall ->
-        api.profileSubmit(ref, session, submissionId, text, attachments, expectedVisibleHead, onCallCreated = onCall)
+        api.profileSubmit(
+            ref,
+            session,
+            submissionId,
+            text,
+            attachments,
+            expectedVisibleHead,
+            onCallCreated = onCall,
+            onWireStart = onWireStart,
+        )
     }
 
     override suspend fun receipt(ref: String, submissionId: String): JSONObject =
         profileHttp { api, budget -> api.profileReceipt(ref, submissionId, budget) }
 
     override suspend fun createSession(ref: String, title: String, requestId: String): JSONObject =
-        profileSubmitHttp { api -> api.profileCreateSession(ref, title, requestId) }
+        profileSubmitHttp { api -> api.profileCreateSession(ref, title, requestId, projectId = null) }
+
+    override suspend fun createSessionInProject(
+        ref: String,
+        title: String,
+        requestId: String,
+        projectId: String?,
+    ): JSONObject = profileSubmitHttp { api -> api.profileCreateSession(ref, title, requestId, projectId = projectId) }
+
+    override suspend fun projects(ref: String): JSONObject =
+        profileHttp { api, budget -> api.profileProjects(ref, budget) }
+
+    override suspend fun sessionFiles(ref: String, sessionId: String): JSONObject =
+        profileHttp { api, budget -> api.profileSessionFiles(ref, sessionId, budget) }
+
+    override suspend fun deleteArtifact(ref: String, artifactId: String) {
+        profileSubmitHttp { api ->
+            api.profileDeleteArtifact(ref, artifactId)
+            JSONObject()
+        }
+    }
+
+    override suspend fun pcHealth(): JSONObject =
+        profileHttp { api, budget -> api.pcHealth(budget) }
+
+    override fun openLiveStream(
+        onMessage: (String) -> Unit,
+        onConnected: () -> Unit,
+        onClosed: (Int) -> Unit,
+    ): okhttp3.WebSocket? {
+        if (!pairedProvider() || !profileReadsEnabled()) return null
+        val url = endpointProvider()
+        val access = tokenProvider()
+        val cert = pinProvider()
+        if (url.isBlank() || access.isBlank() || cert.isBlank() || access.startsWith("wk1_")) return null
+        lastLiveStreamToken = access
+        return runCatching {
+            gatewayFactory(url, access, cert).openLiveStream(onMessage, onConnected, onClosed)
+        }.getOrNull()
+    }
+
+    override suspend fun refreshLiveAuth(): LiveAuthRefreshResult {
+        if (!pairedProvider() || !profileReadsEnabled() || !hasTrustedDevice()) {
+            return LiveAuthRefreshResult.PERMANENT_FAILURE
+        }
+        val rejected = lastLiveStreamToken
+        return try {
+            ensureProfileAuth(rejected)
+            val fresh = tokenProvider()
+            if (pairedProvider() && profileReadsEnabled() && fresh.isNotBlank() && !fresh.startsWith("wk1_")) {
+                LiveAuthRefreshResult.REFRESHED
+            } else {
+                LiveAuthRefreshResult.PERMANENT_FAILURE
+            }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            // Budget timeout during deviceGrant() on slow roaming/5G must retry via backoff, not kill /live.
+            LiveAuthRefreshResult.TRANSIENT_ERROR
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (http: HttpFailure) {
+            if (http.code == 401 || http.code == 403) {
+                LiveAuthRefreshResult.PERMANENT_FAILURE
+            } else {
+                LiveAuthRefreshResult.TRANSIENT_ERROR
+            }
+        } catch (_: DeviceKeyUnavailable) {
+            LiveAuthRefreshResult.PERMANENT_FAILURE
+        } catch (_: IllegalStateException) {
+            LiveAuthRefreshResult.PERMANENT_FAILURE
+        } catch (_: SecurityException) {
+            LiveAuthRefreshResult.PERMANENT_FAILURE
+        } catch (_: Exception) {
+            // Network drops / timeouts during 4401 refresh must fall back to backoff, not kill /live (N6).
+            LiveAuthRefreshResult.TRANSIENT_ERROR
+        }
+    }
 
     override suspend fun requests(ref: String, sessionId: String): JSONObject =
         profileHttp { api, budget -> api.profileRequests(ref, sessionId, budget) }
@@ -328,7 +427,7 @@ internal class ProfileHttpBridge(
         val cert = pinProvider()
         suspend fun runOnce(access: String): ByteArray {
             check(access.isNotBlank() && profileReadsEnabled())
-            fun current() = owner == profileReadAuthority() && access == tokenProvider() && profileReadsEnabled()
+            fun current() = owner == profileReadAuthority() && profileReadsEnabled()
             val result = kotlinx.coroutines.suspendCancellableCoroutine<ByteArray> { cont ->
                 val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
                 cont.invokeOnCancellation { activeCall.get()?.cancel() }
@@ -369,7 +468,7 @@ internal class ProfileHttpBridge(
         val cert = pinProvider()
         suspend fun runOnce(access: String): JSONObject {
             check(access.isNotBlank() && profileReadsEnabled())
-            fun current() = owner == profileReadAuthority() && access == tokenProvider() && profileReadsEnabled()
+            fun current() = owner == profileReadAuthority() && profileReadsEnabled()
             val result = kotlinx.coroutines.suspendCancellableCoroutine<JSONObject> { cont ->
                 val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
                 cont.invokeOnCancellation { activeCall.get()?.cancel() }
@@ -408,7 +507,7 @@ internal class ProfileHttpBridge(
         val cert = pinProvider()
         suspend fun runOnce(access: String): JSONObject {
             check(access.isNotBlank() && profileReadsEnabled())
-            fun current() = owner == profileReadAuthority() && access == tokenProvider() && profileReadsEnabled()
+            fun current() = owner == profileReadAuthority() && profileReadsEnabled()
             val result = withContext(Dispatchers.IO) {
                 check(current())
                 block(gatewayFactory(url, access, cert))
@@ -435,7 +534,7 @@ internal class ProfileHttpBridge(
         val cert = pinProvider()
         suspend fun runOnce(access: String): JSONObject = coroutineScope {
             check(access.isNotBlank() && profileReadsEnabled())
-            fun current() = owner == profileReadAuthority() && access == tokenProvider() && profileReadsEnabled()
+            fun current() = owner == profileReadAuthority() && profileReadsEnabled()
             val budget = ViewReadBudget()
             val cancellation = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                 try {
@@ -449,7 +548,7 @@ internal class ProfileHttpBridge(
                     check(current())
                     block(gatewayFactory(url, access, cert), budget)
                 }
-                check(current() && !budget.expired())
+                check(current())
                 result
             } finally {
                 cancellation.cancel()

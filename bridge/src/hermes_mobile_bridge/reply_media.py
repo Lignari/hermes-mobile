@@ -82,6 +82,29 @@ PLAIN_MEDIA_PATH_RE = re.compile(
     r'(?=[\s`"\'*_,;:)\]\}>!?]|\.(?=[\s"\'`)\]\}>]|$)|$)',
     re.IGNORECASE,
 )
+PLAIN_ALL_PATH_RE = re.compile(
+    rf'(?:^|[\s(\[{{<"\'`*|])'
+    rf'(?P<path>(?:file://[^\s`"\')<>]+|(?:[A-Za-z]:[/\\]|~/|/)\S+?(?:[^\S\n]+\S+?)*?\.(?:{_ALL_EXT_ALT})))'
+    r'(?=[\s`"\'*_,;:)\]\}>!?]|\.(?=[\s"\'`)\]\}>]|$)|$)',
+    re.IGNORECASE,
+)
+
+
+class ReplyMediaError(KeyError):
+    """Structured fail-closed media error (subclasses KeyError for backward compatibility)."""
+
+    STATUS_FOR_CODE = {
+        'MEDIA_NOT_FOUND': 404,
+        'MEDIA_EXPIRED': 410,
+        'MEDIA_MODIFIED': 409,
+        'MEDIA_TOO_LARGE': 413,
+        'MEDIA_BLOCKED': 403,
+    }
+
+    def __init__(self, code: str, media_id: str = '') -> None:
+        self.code = code if code in self.STATUS_FOR_CODE else 'MEDIA_NOT_FOUND'
+        self.status_code = self.STATUS_FOR_CODE[self.code]
+        super().__init__(media_id or self.code)
 
 DENIED_PATH_SEGMENTS = frozenset({
     '.private',
@@ -152,7 +175,7 @@ MAX_REPLY_FILE_BYTES = 25 * 1024 * 1024
 MAX_IMAGES_PER_MESSAGE = 10
 MAX_IMAGE_DIMENSION = 12000
 MAX_IMAGE_PIXELS = 64_000_000
-DEFAULT_WORKSPACE_MAX_AGE_SECONDS = 3600
+DEFAULT_WORKSPACE_MAX_AGE_SECONDS = 30 * 86400
 DEFAULT_WORKSPACE_MEDIA_MAX_AGE_SECONDS = 30 * 86400
 MAX_FUTURE_MTIME_SKEW_SECONDS = 300
 
@@ -474,17 +497,28 @@ def _check_path_safety(
 
 
 def _read_bounded_regular_file(path: Path, max_bytes: int) -> tuple[bytes, os.stat_result] | None:
+    res, _reason = _read_bounded_regular_file_detailed(path, max_bytes)
+    return res
+
+
+def _read_bounded_regular_file_detailed(
+    path: Path, max_bytes: int,
+) -> tuple[tuple[bytes, os.stat_result] | None, str | None]:
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
     try:
         fd = os.open(str(path), flags)
+    except FileNotFoundError:
+        return None, 'MEDIA_NOT_FOUND'
     except OSError:
-        return None
+        return None, 'MEDIA_BLOCKED'
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-            return None
-        if st.st_size <= 0 or st.st_size > max_bytes:
-            return None
+            return None, 'MEDIA_BLOCKED'
+        if st.st_size <= 0:
+            return None, 'MEDIA_NOT_FOUND'
+        if st.st_size > max_bytes:
+            return None, 'MEDIA_TOO_LARGE'
         chunks = bytearray()
         remaining = max_bytes + 1
         while remaining > 0:
@@ -493,11 +527,13 @@ def _read_bounded_regular_file(path: Path, max_bytes: int) -> tuple[bytes, os.st
                 break
             chunks.extend(chunk)
             remaining -= len(chunk)
-        if len(chunks) == 0 or len(chunks) > max_bytes:
-            return None
-        return bytes(chunks), st
+        if len(chunks) == 0:
+            return None, 'MEDIA_NOT_FOUND'
+        if len(chunks) > max_bytes:
+            return None, 'MEDIA_TOO_LARGE'
+        return (bytes(chunks), st), None
     except OSError:
-        return None
+        return None, 'MEDIA_NOT_FOUND'
     finally:
         os.close(fd)
 
@@ -549,7 +585,7 @@ def _extract_candidates_from_text(text: str) -> list[tuple[str, bool, bool]]:
             elif bang == '!':
                 _add(t, images_only=False, media_only=True)
             else:
-                _add(t, images_only=False, media_only=True)
+                _add(t, images_only=False, media_only=False)
 
     if '`' in text:
         for span in BACKTICK_SPAN.findall(text):
@@ -558,11 +594,11 @@ def _extract_candidates_from_text(text: str) -> list[tuple[str, bool, bool]]:
             if (
                 low.startswith(('file://', '~/', '/'))
                 or (len(s) >= 3 and s[0].isalpha() and s[1] == ':' and s[2] in ('\\', '/'))
-            ) and any(low.endswith(ext) for ext in ALLOWED_MEDIA_EXT_MIME):
-                _add(s, images_only=False, media_only=True)
+            ) and any(low.endswith(ext) for ext in ALLOWED_EXT_MIME):
+                _add(s, images_only=False, media_only=False)
 
-    for match in PLAIN_MEDIA_PATH_RE.finditer(text):
-        _add(match.group('path'), images_only=False, media_only=True)
+    for match in PLAIN_ALL_PATH_RE.finditer(text):
+        _add(match.group('path'), images_only=False, media_only=False)
 
     return candidates
 
@@ -594,17 +630,23 @@ def strip_internal_media_metadata(page: dict) -> dict:
 
 
 def _extract_tool_media_candidates(row: dict) -> list[str]:
-    """Extract generated image/video/screenshot paths from media-producing tool rows."""
+    """Extract generated image/video/screenshot and result-file paths from file-producing tool rows (M3)."""
     if row.get('role') != 'tool':
         return []
+    from .view_projection import _MEDIA_PRODUCING_TOOLS
+
     dm = row.get('display_metadata')
+    if row.get('display_kind') == 'operation_group' and isinstance(dm, dict):
+        pre = dm.get('_tool_media_candidates')
+        if isinstance(pre, list) and pre:
+            return [str(p).strip() for p in pre if isinstance(p, str) and p.strip()]
+    tool_name = str(row.get('tool_name') or row.get('name') or '').strip()
+    if tool_name not in _MEDIA_PRODUCING_TOOLS:
+        return []
     if isinstance(dm, dict):
         pre = dm.get('_tool_media_candidates')
         if isinstance(pre, list) and pre:
             return [str(p).strip() for p in pre if isinstance(p, str) and p.strip()]
-    name = str(row.get('name') or row.get('tool_name') or '').strip()
-    if name not in ('image_generate', 'video_generate', 'browser_screenshot'):
-        return []
     raw_ctx = row.get('context')
     if not isinstance(raw_ctx, str) or not raw_ctx.strip():
         return []
@@ -616,28 +658,44 @@ def _extract_tool_media_candidates(row: dict) -> list[str]:
             inner = text[gt_idx + 1:close_idx].strip()
             sep = inner.find('\n\n')
             text = inner[sep + 2:].strip() if sep >= 0 else inner
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _push(val: str) -> None:
+        s = val.strip()
+        if s and s not in seen:
+            seen.add(s)
+            found.append(s)
+
     try:
         parsed = json.loads(text)
     except ValueError:
-        return []
-    if not isinstance(parsed, dict) or parsed.get('success') is False:
-        return []
-    found: list[str] = []
-    for key in ('host_image', 'image', 'video', 'screenshot_path', 'path', 'file_path', 'output_path'):
-        val = parsed.get(key)
-        if isinstance(val, str) and val.strip():
-            found.append(val.strip())
-    images_list = parsed.get('images')
-    if isinstance(images_list, list):
-        for item in images_list:
-            if isinstance(item, str) and item.strip():
-                found.append(item.strip())
-            elif isinstance(item, dict):
-                for sub_key in ('path', 'image', 'host_image', 'file_path'):
-                    sub_val = item.get(sub_key)
-                    if isinstance(sub_val, str) and sub_val.strip():
-                        found.append(sub_val.strip())
-                        break
+        parsed = None
+    if isinstance(parsed, dict) and parsed.get('success') is not False:
+        for key in (
+            'host_image', 'image', 'video', 'screenshot_path',
+            'path', 'file_path', 'output_path', 'saved_to', 'output_file',
+        ):
+            val = parsed.get(key)
+            if isinstance(val, str) and val.strip():
+                _push(val)
+        for list_key in ('images', 'files', 'outputs', 'artifacts'):
+            items = parsed.get(list_key)
+            if isinstance(items, list):
+                for item in items[:20]:
+                    if isinstance(item, str) and item.strip():
+                        _push(item)
+                    elif isinstance(item, dict):
+                        for sub_key in ('path', 'image', 'host_image', 'file_path', 'output_path'):
+                            sub_val = item.get(sub_key)
+                            if isinstance(sub_val, str) and sub_val.strip():
+                                _push(sub_val)
+                                break
+    if not found and ('MEDIA:' in text or 'media:' in text.lower()):
+        for match in MEDIA_TAG_RE.finditer(text):
+            cleaned = _clean_media_token(match.group(1)).rstrip('.,;:!?)')
+            if cleaned:
+                _push(cleaned)
     return found
 
 
@@ -1076,7 +1134,7 @@ class ReplyMediaRegistry:
             candidates = _extract_candidates_from_text(text)
             if pending_tool_media:
                 for tool_path in pending_tool_media:
-                    candidates.append((tool_path, False, True))
+                    candidates.append((tool_path, False, False))
                 pending_tool_media.clear()
             if not candidates:
                 new_messages.append(row_clean)
@@ -1143,6 +1201,37 @@ class ReplyMediaRegistry:
             return page
         return {**page, 'messages': new_messages}
 
+    def list_session_files(
+        self,
+        profile_ref: str,
+        session_id: str,
+        *,
+        device_id: str | None = None,
+    ) -> list[dict]:
+        """Return registered media/file refs for one session (newest first, deduplicated)."""
+        results: list[dict] = []
+        seen_keys: set[tuple[str, str]] = set()
+        with self._lock:
+            items = list(reversed(self._entries.values()))
+        for entry in items:
+            if entry.get('profile_ref') != profile_ref or entry.get('session_id') != session_id:
+                continue
+            if entry.get('device_id') is not None and entry.get('device_id') != device_id:
+                continue
+            dedup_key = (str(entry.get('sha256') or ''), str(entry.get('filename') or ''))
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            results.append({
+                'media_id': entry['media_id'],
+                'filename': entry['filename'],
+                'mime': entry['mime'],
+                'kind': entry['kind'],
+                'size': entry['size'],
+                'sha256': entry['sha256'],
+            })
+        return results
+
     def read(
         self,
         media_id: str,
@@ -1154,9 +1243,9 @@ class ReplyMediaRegistry:
         with self._lock:
             entry = self._entries.get(media_id)
             if entry is None or entry['profile_ref'] != profile_ref:
-                raise KeyError(media_id)
+                raise ReplyMediaError('MEDIA_NOT_FOUND', media_id)
             if entry.get('device_id') is not None and entry['device_id'] != device_id:
-                raise KeyError(media_id)
+                raise ReplyMediaError('MEDIA_NOT_FOUND', media_id)
             self._entries.move_to_end(media_id)
             entry_copy = dict(entry)
             export_roots = self._allowed_roots
@@ -1168,12 +1257,14 @@ class ReplyMediaRegistry:
         is_profile_media = bool(entry_copy.get('is_profile_media', False))
         ext = path.suffix.lower()
         if is_profile_media and ext not in ALLOWED_MEDIA_EXT_MIME:
-            raise KeyError(media_id)
+            raise ReplyMediaError('MEDIA_BLOCKED', media_id)
         if is_workspace and ext not in WORKSPACE_ALLOWED_EXT_MIME:
-            raise KeyError(media_id)
+            raise ReplyMediaError('MEDIA_BLOCKED', media_id)
         roots = ws_roots if is_workspace else (profile_media_roots if is_profile_media else export_roots)
         if _check_path_safety(path, roots, is_workspace=is_workspace) is None:
-            raise KeyError(media_id)
+            if not path.exists() and not path.is_symlink():
+                raise ReplyMediaError('MEDIA_NOT_FOUND', media_id)
+            raise ReplyMediaError('MEDIA_BLOCKED', media_id)
 
         kind = entry_copy.get('kind') or (
             'image' if str(entry_copy['mime']).startswith('image/')
@@ -1185,9 +1276,9 @@ class ReplyMediaRegistry:
             max_bytes = MAX_REPLY_VIDEO_BYTES
         else:
             max_bytes = MAX_REPLY_FILE_BYTES
-        loaded = _read_bounded_regular_file(path, max_bytes)
+        loaded, fail_reason = _read_bounded_regular_file_detailed(path, max_bytes)
         if loaded is None:
-            raise KeyError(media_id)
+            raise ReplyMediaError(fail_reason or 'MEDIA_NOT_FOUND', media_id)
         data, st = loaded
 
         if is_workspace:
@@ -1201,20 +1292,20 @@ class ReplyMediaRegistry:
                 current_ts - st.st_mtime > max_age
                 or st.st_mtime - current_ts > MAX_FUTURE_MTIME_SKEW_SECONDS
             ):
-                raise KeyError(media_id)
+                raise ReplyMediaError('MEDIA_EXPIRED', media_id)
 
         if kind == 'image':
             if detect_image_mime(data) != entry_copy['mime'] or not validate_image_dimensions(data, entry_copy['mime']):
-                raise KeyError(media_id)
+                raise ReplyMediaError('MEDIA_MODIFIED', media_id)
         elif kind == 'video':
             if detect_video_mime(data, ext) != entry_copy['mime']:
-                raise KeyError(media_id)
+                raise ReplyMediaError('MEDIA_MODIFIED', media_id)
         else:
             if not _validate_file_bytes(data, ext):
-                raise KeyError(media_id)
+                raise ReplyMediaError('MEDIA_MODIFIED', media_id)
 
         # Enforce immutability against the original registered SHA-256 (never overwrite on mutation).
         actual_sha = hashlib.sha256(data).hexdigest()
         if actual_sha != entry_copy['sha256']:
-            raise KeyError(media_id)
+            raise ReplyMediaError('MEDIA_MODIFIED', media_id)
         return entry_copy, data

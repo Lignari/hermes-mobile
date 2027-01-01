@@ -7,6 +7,7 @@ import functools
 import ipaddress
 import json
 import logging
+import logging.handlers
 import os
 import secrets
 import socket
@@ -101,6 +102,8 @@ def install_full_scope_guard(app, store, link, state, *, backend_mode='stock'):
             if stype not in ('http', 'websocket'):
                 return await self.app(scope, receive, send)
             path = scope.get('path') or ''
+            if backend_mode == 'stock' and state.get('mobile_ready') and getattr(link, 'connected', False):
+                state['generation'] = link.generation
             if stype == 'websocket':
                 if path.startswith('/mobile/v1/') and (
                         not state['mobile_ready'] or state['generation'] != link.generation):
@@ -130,12 +133,22 @@ def install_full_scope_guard(app, store, link, state, *, backend_mode='stock'):
             if path.startswith('/mobile/v1/') and not bootstrap and (
                     not state['mobile_ready'] or state['generation'] != link.generation):
                 authorization = _scope_header(scope, b'authorization')
+                is_wake_active = method == 'GET' and path == '/mobile/v1/wake-active-sessions'
                 try:
                     if not authorization.startswith('Bearer '):
                         raise PermissionError('unauthorized')
-                    store.authenticate(authorization[7:])
+                    tok = authorization[7:]
+                    if is_wake_active and tok.startswith('wk1_') and hasattr(store, 'authenticate_wake'):
+                        store.authenticate_wake(tok)
+                    else:
+                        store.authenticate(tok)
                 except PermissionError:
                     resp = JSONResponse({'detail': 'unauthorized'}, status_code=401,
+                                        headers={'Cache-Control': 'no-store'})
+                    await resp(scope, receive, send)
+                    return
+                if is_wake_active:
+                    resp = JSONResponse({'sessions': []}, status_code=200,
                                         headers={'Cache-Control': 'no-store'})
                     await resp(scope, receive, send)
                     return
@@ -147,7 +160,7 @@ def install_full_scope_guard(app, store, link, state, *, backend_mode='stock'):
                     return await self.app(scope, receive, send)
                 if method == 'GET' and path in ('/mobile/v1/app-update/latest', '/mobile/v1/app-update/apk'):
                     return await self.app(scope, receive, send)
-                if method == 'GET' and path == '/mobile/v1/capabilities':
+                if method == 'GET' and path in ('/mobile/v1/capabilities', '/mobile/v1/pc-health'):
                     return await self.app(scope, receive, send)
                 if method in ('GET', 'PUT') and path == '/mobile/v1/push/preferences' and getattr(link, 'local_profiles_available', False):
                     return await self.app(scope, receive, send)
@@ -214,7 +227,7 @@ def load_config(path, *, project_root=ROOT):
             raise ValueError(f'{opt_bool} must be boolean')
     if 'reply_media_workspace_max_age_seconds' in value:
         max_age = value['reply_media_workspace_max_age_seconds']
-        if type(max_age) is not int or not 60 <= max_age <= 86400:
+        if type(max_age) is not int or not 60 <= max_age <= 30 * 86400:
             raise ValueError('reply_media_workspace_max_age_seconds out of range')
     if 'voice_studio_dir' in value and value['voice_studio_dir'] is not None and not isinstance(value['voice_studio_dir'], str):
         raise ValueError('voice_studio_dir must be a string path or null')
@@ -296,12 +309,14 @@ async def wait_and_bind_tailnet_listener(
     should_abort=None,
     timeout_seconds: float | None = 180.0,
     retry_interval: float = 2.0,
+    retry_in_use_seconds: float = 0.0,
     on_waiting=None,
     getaddrinfo=socket.getaddrinfo,
     socket_factory=socket.socket,
 ) -> socket.socket:
     """Wait for Tailscale DNS + interface on boot, then bind strictly to (host, port)."""
     deadline = (time.monotonic() + max(0.0, timeout_seconds)) if timeout_seconds is not None else None
+    in_use_deadline = (time.monotonic() + max(0.0, retry_in_use_seconds)) if retry_in_use_seconds > 0 else None
     notified = False
     last_error: Exception | None = None
     while True:
@@ -324,9 +339,15 @@ async def wait_and_bind_tailnet_listener(
             except OSError as exc:
                 with contextlib.suppress(OSError):
                     listener.close()
-                if not _is_transient_bind_error(exc):
+                if _is_permanent_bind_error(exc):
+                    if in_use_deadline is not None and time.monotonic() < in_use_deadline:
+                        last_error = exc
+                    else:
+                        raise
+                elif not _is_transient_bind_error(exc):
                     raise
-                last_error = exc
+                else:
+                    last_error = exc
             except BaseException:
                 with contextlib.suppress(OSError):
                     listener.close()
@@ -340,6 +361,27 @@ async def wait_and_bind_tailnet_listener(
             if on_waiting is not None:
                 on_waiting(last_error)
         await _sleep_with_stop(retry_interval, stop_event)
+
+
+def _configure_bridge_file_logging(data_dir: Path) -> None:
+    """Attach a bounded rotating file logger for sanitized structural diagnostics (zero tokens/prompts)."""
+    root_logger = logging.getLogger('hermes_mobile_bridge')
+    log_path = data_dir / 'bridge.log'
+    for existing in list(root_logger.handlers):
+        if isinstance(existing, logging.handlers.RotatingFileHandler) and Path(existing.baseFilename) == log_path:
+            return
+    with contextlib.suppress(OSError):
+        data_dir.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            log_path,
+            maxBytes=2 * 1024 * 1024,
+            backupCount=2,
+            encoding='utf-8',
+        )
+        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(name)s: %(message)s'))
+        root_logger.addHandler(handler)
+        if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
+            root_logger.setLevel(logging.INFO)
 
 
 def install_stdio_shutdown(server, loop, stream, *, stop_event=None, on_stop=None):
@@ -717,6 +759,7 @@ async def _serve_locked(
         _hermes_home_for_wait = Path(config['expected_profile_id'])
         abort_tailnet_wait = lambda: not is_hermes_gateway_present(_hermes_home_for_wait)
 
+    _configure_bridge_file_logging(data_dir)
     try:
         listener = await wait_and_bind_tailnet_listener(
             config['hostname'],
@@ -724,7 +767,8 @@ async def _serve_locked(
             config['port'],
             stop_event=stop_event,
             should_abort=abort_tailnet_wait,
-            timeout_seconds=None if follow_hermes else 180.0,
+            timeout_seconds=None,
+            retry_in_use_seconds=130.0 if follow_hermes else 15.0,
             on_waiting=on_waiting,
         )
     except asyncio.CancelledError:
@@ -810,6 +854,8 @@ async def _serve_locked(
             notification_hub=DirectNotificationHub(),
             voice_inbox=voice,
             pc_id=pc_id,
+            tls_cert_path=config['tls_cert'],
+            started_at_mono=time.monotonic(),
         )
         app.state.voice_provider_store = provider_store
         if 'github_updates_repo' in config or 'check_github_updates' in config:
@@ -935,6 +981,9 @@ async def _serve_locked(
             hub = getattr(app.state, 'notification_hub', None)
             if hub is not None and hasattr(hub, 'close_all_streams'):
                 hub.close_all_streams(close_code)
+            live_hub = getattr(app.state, 'live_hub', None)
+            if live_hub is not None and hasattr(live_hub, 'close_all'):
+                live_hub.close_all(1012)
             await asyncio.sleep(0.25)
             srv = server_holder[0]
             if srv is not None:
@@ -1015,6 +1064,10 @@ async def _serve_locked(
             workers=1, ws_max_size=8*1024*1024, ws_max_queue=16, timeout_keep_alive=305,
             timeout_graceful_shutdown=5)
         uv_cfg.load()
+        from .tls_info import inspect_tls_cert_detailed
+        loaded_tls_meta, loaded_tls_sha = inspect_tls_cert_detailed(config.get('tls_cert'))
+        app.state.loaded_tls_meta = loaded_tls_meta
+        app.state.loaded_tls_sha256 = loaded_tls_sha
         if uv_cfg.ssl is not None and hasattr(ssl, 'TLSVersion'):
             uv_cfg.ssl.minimum_version = ssl.TLSVersion.TLSv1_3
         server = uvicorn.Server(uv_cfg)
@@ -1155,11 +1208,19 @@ async def _serve_locked(
                             await link.sync_active_sessions_for_notifications(
                                 skip_completion_sessions=managed_sessions,
                             )
+                        bcast = getattr(app.state, 'broadcast_activity_wake', None)
+                        if callable(bcast):
+                            with contextlib.suppress(Exception):
+                                await loop.run_in_executor(dispatch_executor, bcast)
                     watched_store = getattr(app.state, 'watched_profile_sessions', {})
+                    now_watch = time.time()
                     active_watched = []
                     for watch_key, watch_val in list(watched_store.items()):
                         if isinstance(watch_key, tuple) and len(watch_key) == 3:
                             pref, sid, dev = watch_key
+                            if isinstance(watch_val, (int, float)) and now_watch - float(watch_val) > 1800.0:
+                                watched_store.pop(watch_key, None)
+                                continue
                         else:
                             pref, sid = watch_key
                             dev = watch_val
@@ -1319,7 +1380,9 @@ async def serve_following_hermes(config_path, *, poll_interval: float = 2.0):
             temporary.unlink(missing_ok=True)
             raise
 
+    _configure_bridge_file_logging(data_dir)
     announced_waiting = False
+    error_backoff = max(2.0, poll_interval)
     try:
         while True:
             if not is_hermes_gateway_present(hermes_home):
@@ -1331,15 +1394,30 @@ async def serve_following_hermes(config_path, *, poll_interval: float = 2.0):
                         flush=True,
                     )
                     announced_waiting = True
+                error_backoff = max(2.0, poll_interval)
                 await asyncio.sleep(max(0.5, poll_interval))
                 continue
             announced_waiting = False
-            await _serve_config(config, follow_hermes=True, _instance_lock_held=True)
-            print(
-                'Hermes Desktop zostal zamkniety — zatrzymano Bridge i zamknieto port.',
-                flush=True,
-            )
-            await asyncio.sleep(max(0.5, poll_interval))
+            try:
+                await _serve_config(config, follow_hermes=True, _instance_lock_held=True)
+                error_backoff = max(2.0, poll_interval)
+                print(
+                    'Hermes Desktop zostal zamkniety — zatrzymano Bridge i zamknieto port.',
+                    flush=True,
+                )
+                await asyncio.sleep(max(0.5, poll_interval))
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                raise
+            except (OSError, RuntimeError, TimeoutError, ValueError, sqlite3.Error) as exc:
+                _LOGGER.warning(
+                    'serve_following_hermes caught %s; retrying in %.1fs',
+                    type(exc).__name__,
+                    error_backoff,
+                )
+                with contextlib.suppress(OSError):
+                    write_status('error')
+                await asyncio.sleep(error_backoff)
+                error_backoff = min(30.0, error_backoff * 2.0)
     finally:
         with contextlib.suppress(OSError):
             write_status('stopped')

@@ -114,6 +114,8 @@ internal object MarkdownDocumentCache {
     }
 }
 
+private val TABLE_SEP_RE = Regex(":?-{3,}:?")
+
 internal fun prepareDisplayMarkdown(text: String): DisplayDocument {
     val document = parseRichText(text)
     fun cells(line: String): List<String> {
@@ -134,7 +136,7 @@ internal fun prepareDisplayMarkdown(text: String): DisplayDocument {
     val blocks = document.blocks.flatMap { block ->
         val lines = block.text.lines()
         val separator = if (block.kind == BlockKind.Paragraph) lines.indices.drop(1).firstOrNull { index ->
-            lines[index - 1].contains('|') && cells(lines[index]).let { row -> row.size >= 2 && row.all { it.matches(Regex(":?-{3,}:?")) } }
+            lines[index - 1].contains('|') && cells(lines[index]).let { row -> row.size >= 2 && row.all { TABLE_SEP_RE.matches(it) } }
         } else null
         if (separator == null) {
             listOf(DisplayBlock(block, if (block.kind == BlockKind.Code || block.kind == BlockKind.HorizontalRule) emptyList() else displayInline(block.text)))
@@ -253,14 +255,14 @@ fun MessageMarkdown(
                         HorizontalDivider(Modifier.fillMaxWidth().padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outline)
                     block.source.kind == BlockKind.Sources -> CollapsibleSources(block.source.text, block.parts)
                     table != null -> Column(Modifier.ownConversationGestures().horizontalScroll(rememberScrollState())) {
+                        val colCount = remember(table) { table.maxOfOrNull { it.size } ?: 0 }
                         table.forEachIndexed { rowIndex, row ->
                             Row {
-                                val width = table.maxOfOrNull { it.size } ?: 0
-                                repeat(width) { cell ->
+                                repeat(colCount) { cell ->
                                     DisplayInline(row.getOrElse(cell) { emptyList() }, Modifier.width(160.dp).padding(8.dp), bold = rowIndex == 0)
                                 }
                             }
-                            HorizontalDivider(Modifier.width(((table.maxOfOrNull { it.size } ?: 0) * 160).dp))
+                            HorizontalDivider(Modifier.width((colCount * 160).dp))
                         }
                     }
                     block.source.kind == BlockKind.Code -> {

@@ -18,6 +18,7 @@ internal data class WakeCredentials(
     val pin: String,
     val wakeToken: String,
     val binding: String,
+    val expiresAtMs: Long = Long.MAX_VALUE,
 )
 
 internal interface WakeTokenPersistence {
@@ -71,8 +72,9 @@ internal class WakeStore(context: Context) : WakeTokenPersistence {
             val pin = obj.optString("pin").trim()
             val tok = obj.optString("wake_token").trim()
             val binding = obj.optString("binding").trim()
+            val expiresAtMs = obj.optLong("expires_at_ms", 0L)
             if (ep.isBlank() || pin.isBlank() || !tok.startsWith("wk1_")) null
-            else WakeCredentials(ep, pin, tok, binding)
+            else WakeCredentials(ep, pin, tok, binding, expiresAtMs)
         }.getOrNull()
     }
 
@@ -82,6 +84,7 @@ internal class WakeStore(context: Context) : WakeTokenPersistence {
             .put("pin", creds.pin)
             .put("wake_token", creds.wakeToken)
             .put("binding", creds.binding)
+            .put("expires_at_ms", creds.expiresAtMs)
         val raw = cipherLocked().encrypt(obj.toString().toByteArray(Charsets.UTF_8))
         val out = file.startWrite()
         try {
@@ -171,7 +174,7 @@ class SecureStore(context: Context) : LocalStore {
                                 CACHE_AUTH_WINDOW_SECONDS,
                                 KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
                             )
-                            .setInvalidatedByBiometricEnrollment(true)
+                            .setInvalidatedByBiometricEnrollment(false)
                             .build()
                     )
                 }
@@ -190,7 +193,7 @@ class SecureStore(context: Context) : LocalStore {
     @Synchronized
     fun unlockCacheCipher(): Boolean {
         if (activeCacheCipher != null) return true
-        return runCatching {
+        fun attemptUnlock(): Boolean {
             val kekCipher = CacheCipher(loadOrCreateCacheKekV2())
             val dek = if (cacheDekFile.baseFile.exists()) {
                 runCatching { kekCipher.decrypt(cacheDekFile.readFully()) }
@@ -216,8 +219,21 @@ class SecureStore(context: Context) : LocalStore {
             }
             activeCacheDek = resolvedDek
             activeCacheCipher = CacheCipher(SecretKeySpec(resolvedDek, "AES"))
-            true
-        }.getOrDefault(false)
+            return true
+        }
+        return try {
+            attemptUnlock()
+        } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            // Biometric enrollment invalidated an older KEK: recreate cache KEK + DEK cleanly once.
+            runCatching {
+                val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                if (ks.containsAlias(CACHE_KEK_ALIAS_V2)) ks.deleteEntry(CACHE_KEK_ALIAS_V2)
+                cacheDekFile.delete()
+            }
+            runCatching { attemptUnlock() }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     /** Immediately zero-fills and drops the in-RAM cache DEK when leaving the app or locking screen. */

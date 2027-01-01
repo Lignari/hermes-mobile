@@ -88,6 +88,8 @@ internal object VoiceFgsPolicy {
 internal class VoiceAudioGuard(
     private val context: Context,
     private val activeDeviceIdsProvider: () -> Set<Int> = { emptySet() },
+    private val isAudioActiveProvider: () -> Boolean = { true },
+    private val onDuckChanged: (Boolean) -> Unit = {},
     private val onPauseRequired: (String) -> Unit,
 ) {
     private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
@@ -138,8 +140,10 @@ internal class VoiceAudioGuard(
             val trackedIds = if (commId != null) activeIds + commId else activeIds
             val matched = if (trackedIds.isNotEmpty()) {
                 privateRemoved.firstOrNull { it.id in trackedIds } ?: return
-            } else {
+            } else if (isAudioActiveProvider()) {
                 privateRemoved.first()
+            } else {
+                return
             }
             mainHandler.post {
                 onPauseRequired(headsetDisconnectedMessage(matched.type))
@@ -149,10 +153,16 @@ internal class VoiceAudioGuard(
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> mainHandler.post {
+                onDuckChanged(true)
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> mainHandler.post {
+                onDuckChanged(false)
+            }
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
             -> mainHandler.post {
+                onDuckChanged(false)
                 onPauseRequired(
                     localizedText(
                         pl = "Wstrzymano sesję głosową — połączenie lub inne źródło dźwięku ma pierwszeństwo.",

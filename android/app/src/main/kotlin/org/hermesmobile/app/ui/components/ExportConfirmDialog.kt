@@ -19,6 +19,7 @@ internal enum class PendingExportKind {
     SAVE_VIDEO,
     SAVE_FILE,
     SHARE,
+    OPEN_FILE,
 }
 
 internal data class PendingExportRequest(
@@ -52,6 +53,7 @@ internal fun ExportConfirmDialog(
     if (request == null) return
     val title = when (request.kind) {
         PendingExportKind.SHARE -> tr(R.string.export_confirm_share_title)
+        PendingExportKind.OPEN_FILE -> tr(R.string.file_open)
         PendingExportKind.SAVE_IMAGE,
         PendingExportKind.SAVE_VIDEO,
         PendingExportKind.SAVE_FILE -> tr(R.string.export_confirm_save_title)
@@ -60,7 +62,7 @@ internal fun ExportConfirmDialog(
         PendingExportKind.SAVE_IMAGE -> tr(R.string.export_confirm_save_gallery_body, request.filename, "Pictures/Hermes")
         PendingExportKind.SAVE_VIDEO -> tr(R.string.export_confirm_save_gallery_body, request.filename, "Movies/Hermes")
         PendingExportKind.SAVE_FILE -> tr(R.string.export_confirm_save_downloads_body, request.filename)
-        PendingExportKind.SHARE -> tr(R.string.export_confirm_share_body, request.filename)
+        PendingExportKind.SHARE, PendingExportKind.OPEN_FILE -> tr(R.string.export_confirm_share_body, request.filename)
     }
     AlertDialog(
         onDismissRequest = onDismiss,
